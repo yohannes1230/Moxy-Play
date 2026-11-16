@@ -1,0 +1,66 @@
+import { describe, expect, it } from 'vitest';
+import { generateReferralToken, hashReferralToken, ReferralTokenStore } from './tokens.js';
+
+describe('Referral Tokens Security & Management', () => {
+  it('generates opaque, cryptographically secure 32-byte tokens', () => {
+    const { token, tokenHash } = generateReferralToken();
+
+    expect(typeof token).toBe('string');
+    // 32 bytes in base64url is 43 characters
+    expect(token.length).toBe(43);
+    // Base64url character set: A-Z, a-z, 0-9, -, _
+    expect(/^[A-Za-z0-9_-]+$/.test(token)).toBe(true);
+
+    // Verify hash is a 64-character hex string (SHA-256)
+    expect(tokenHash).toHaveLength(64);
+    expect(/^[0-9a-f]{64}$/.test(tokenHash)).toBe(true);
+    expect(hashReferralToken(token)).toBe(tokenHash);
+  });
+
+  it('generates unique tokens across calls with high entropy', () => {
+    const tokens = new Set<string>();
+    const hashes = new Set<string>();
+
+    for (let i = 0; i < 50; i++) {
+      const { token, tokenHash } = generateReferralToken();
+      tokens.add(token);
+      hashes.add(tokenHash);
+    }
+
+    expect(tokens.size).toBe(50);
+    expect(hashes.size).toBe(50);
+  });
+
+  it('contains zero user identifiers and cannot be reversibly decoded into a user ID', () => {
+    const userId = 987654321;
+    const { token } = generateReferralToken();
+
+    // Verify raw user ID is not contained in token
+    expect(token).not.toContain(String(userId));
+
+    // Decode base64url bytes and verify it does not contain the user ID string
+    const decodedBuffer = Buffer.from(token, 'base64url');
+    expect(decodedBuffer.length).toBe(32);
+    expect(decodedBuffer.toString('utf8')).not.toContain(String(userId));
+  });
+
+  it('correctly maps and looks up tokens in ReferralTokenStore', () => {
+    const store = new ReferralTokenStore();
+    const userId = 123456789;
+    const { token, tokenHash } = generateReferralToken();
+
+    store.save(userId, tokenHash);
+
+    const lookupResult = store.lookup(token);
+    expect(lookupResult).not.toBeNull();
+    expect(lookupResult?.telegramUserId).toBe(userId);
+    expect(lookupResult?.createdAt).toBeInstanceOf(Date);
+
+    // Non-existent token lookup
+    expect(store.lookup('invalid-token-that-does-not-exist')).toBeNull();
+
+    // Clear store
+    store.clear();
+    expect(store.lookup(token)).toBeNull();
+  });
+});

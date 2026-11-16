@@ -1,0 +1,37 @@
+{
+  "name": "moxy-play",
+  "version": "1.4.0",
+  "private": true,
+  "type": "module",
+  "description": "Moxy Play — Mobile-First Multiplayer Gaming Platform for Telegram",
+  "packageManager": "pnpm@10.12.1",
+  "engines": {
+    "node": ">=24.0.0",
+    "pnpm": ">=10.0.0"
+  },
+  "scripts": {
+    "build": "pnpm --filter \"@moxy-play/*\" run build",
+    "typecheck": "pnpm --recursive run typecheck",
+    "lint": "eslint \"{apps,packages}/**/*.{ts,tsx}\"",
+    "format": "prettier --check \"{apps,packages,docs}/**/*.{ts,tsx,json,md}\"",
+    "format:fix": "prettier --write \"{apps,packages,docs}/**/*.{ts,tsx,json,md}\"",
+    "test": "vitest run",
+    "test:unit": "vitest run --dir test/unit",
+    "test:integration": "vitest run --dir test/integration",
+    "test:db:verify": "node packages/shared/scripts/verify-postgres16.mjs",
+    "db:generate": "pnpm --filter \"@moxy-play/shared\" run db:generate",
+    "db:migrate": "pnpm --filter \"@moxy-play/shared\" run db:migrate",
+    "dev:api": "pnpm --filter \"@moxy-play/api\" run dev",
+    "dev:web": "pnpm --filter \"@moxy-play/web\" run dev",
+    "dev:bot": "pnpm --filter \"@moxy-play/bot\" run dev",
+    "dev:worker": "pnpm --filter \"@moxy-play/worker\" run dev"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.9",
+    "eslint": "^9.21.0",
+    "prettier": "^3.5.3",
+    "typescript": "^5.8.2",
+    "typescript-eslint": "^8.72.2",
+    "vitest": "^3.0.7"
+  }
+}

@@ -1,0 +1,145 @@
+# MOXY PLAY — ARCHITECTURAL & PRODUCT DECISIONS REGISTER
+
+**Document Reference:** `docs/DECISIONS.md`  
+**Current Version:** 1.1  
+**Last Updated:** 14 November 2026  
+**Status:** Active Governance Document
+
+---
+
+## 1. Confirmed & Approved Decisions
+
+### ADR-001: Official Project Identity & Dedicated Bot
+
+- **Category:** Owner-Confirmed Decision
+- **Decision:**
+  - Product Name: **Moxy Play**
+  - Tagline: _Play. Challenge. Win._
+  - Telegram Username: **`@MOXYPLAYBot`**
+  - Telegram URL: `https://t.me/MOXYPLAYBot`
+  - Official GitHub Repository: `https://github.com/yohannes1230/Moxy-Play`
+- **Rationale:** Establishes a clean, dedicated consumer gaming brand. Deprecates the legacy AI writing assistant bot (`@smartilot_bot`) and the preliminary proposed handle (`@moxyplay_bot`).
+- **Specification Reference:** Spec v1.4 §0, §1.1, §1.2
+
+---
+
+### ADR-002: Strict Free-to-Play Launch Policy
+
+- **Category:** Locked Architectural Policy
+- **Decision:** The initial public MVP launch is 100% free-to-play. Deposits, paid stakes, pooled cash prizes, and withdrawals are **hard-disabled**.
+- **Rationale:** Regulatory and compliance safeguards. Under Ethiopian law, peer-to-peer wagering and chance-based games (such as Ludo) require formal written assessment from legal counsel, licensing from the Ethiopian Lottery Service (ELS), and specific merchant category approval from Telebirr. No real money will be accepted or paid out without complete written authorization.
+- **Specification Reference:** Spec v1.4 §0, §4.1, §5.1, §13.1
+
+---
+
+### ADR-003: Modular Monolith Architecture
+
+- **Category:** Locked Technical Architecture
+- **Decision:** The platform is built as a TypeScript modular monolith inside a `pnpm` monorepo (`apps/web`, `apps/bot`, `apps/api`, `apps/worker`, `apps/admin`, `packages/shared`, `packages/game-engine`, `packages/game-ui`, `packages/config`, `packages/validation`).
+- **Rationale:** Provides clean domain separation without the operational overhead, network latency, and deployment complexity of microservices or Kafka.
+- **Specification Reference:** Spec v1.4 §8.1, §8.3, §8.4
+
+---
+
+### ADR-004: Telegram Bot Framework Locked to grammY
+
+- **Category:** Locked Technology Stack Choice
+- **Decision:** Use `grammy` with Fastify's native `webhookCallback(bot, "fastify", ...)` adapter.
+- **Rationale:** grammY is TypeScript-first, high-performance, and provides official Fastify webhook integration. In production, the bot operates in webhook mode; `bot.start()` polling is prohibited.
+- **Specification Reference:** Spec v1.4 §8.1, §9.1, §9.5
+
+---
+
+### ADR-005: Server-Authoritative Logic & Deterministic Reducers
+
+- **Category:** Locked Engineering Invariant
+- **Decision:** The backend Fastify server owns all game state, turn timers, and move legality. Game reducers in `packages/game-engine` are 100% pure functions that receive all time and cryptographic entropy via explicit `ActionEnvelope` structures.
+- **Rationale:** Prevents cheating, ensures deterministic replay for dispute resolution, and enables automated testing via headless bot-vs-bot simulation.
+- **Specification Reference:** Spec v1.4 §10.1, §10.2, §10.3
+
+---
+
+### ADR-006: Game Event Actor Schema & Database Integrity Constraint
+
+- **Category:** Locked Database Architecture
+- **Decision:** Update `game_events` table with:
+  ```sql
+  actor_type text NOT NULL CHECK (actor_type IN ('PLAYER', 'SYSTEM')),
+  actor_user_id uuid NULL REFERENCES users(id) ON DELETE RESTRICT,
+  CONSTRAINT chk_actor_integrity CHECK (
+    (actor_type = 'PLAYER' AND actor_user_id IS NOT NULL)
+    OR
+    (actor_type = 'SYSTEM' AND actor_user_id IS NULL)
+  )
+  ```
+- **Rationale:** Corrects a defect where system-generated timeout events could not be recorded because `actor_user_id` was previously non-nullable.
+- **Specification Reference:** Spec v1.4 §11.1
+
+---
+
+### ADR-007: State Version Ownership (Rooms vs. Matches)
+
+- **Category:** Locked Data Model
+- **Decision:**
+  - `rooms` represents the persistent social lobby and owns `room_version` for membership concurrency.
+  - `matches` represents an individual gameplay session and owns `state_version`, `ruleset_version`, and `active_deadline_at`.
+  - Every rematch creates a new `matches` row with `state_version = 0`, keeping prior match history immutable.
+- **Rationale:** Cleanly separates lobby lifecycle from match turn state and prevents rematch race conditions.
+- **Specification Reference:** Spec v1.4 §6.5, §10.1, §11.1
+
+---
+
+### ADR-008: Canonical Socket.IO Event Contract
+
+- **Category:** Locked Communication Protocol
+- **Decision:** Standardize all real-time event names across client and server:
+  - Client -> Server: `game:action`, `matchmaking:queue_join`, `matchmaking:queue_leave`, `matchmaking:ready_confirm`, `matchmaking:ready_decline`, `room:join`, `room:leave`, `match:resync`.
+  - Server -> Client: `game:action_accepted`, `game:action_rejected`, `game:state_updated`, `game:private_state_updated`, `game:timer_updated`, `game:completed`, `matchmaking:match_found`, `matchmaking:ready_check_state`, `matchmaking:ready_check_cancelled`, `matchmaking:queue_status`, `room:state_updated`, `match:resync_state`.
+- **Rationale:** Eliminates contract mismatches between game engine reducers, Fastify gateway, React client, and test suites.
+- **Specification Reference:** Spec v1.4 §12.2
+
+---
+
+### ADR-009: Multi-Carrier Ethiopian Mobile Normalization
+
+- **Category:** Locked Validation Requirement
+- **Decision:** Support both Ethio telecom (`+2519...`, `09...`) and Safaricom Ethiopia (`+2517...`, `07...`) ranges. Store canonically in E.164. Decouple syntax validation from carrier deliverability.
+- **Rationale:** Reflects Ethiopia's multi-operator telecommunications landscape and prevents artificial exclusion of Safaricom subscribers.
+- **Specification Reference:** Spec v1.4 §5.3
+
+---
+
+### ADR-010: First Playable Milestone (XO)
+
+- **Category:** Locked Implementation Sequence
+- **Decision:** Implement **XO / Tic-Tac-Toe** as the first complete playable multiplayer milestone before implementing more complex games.
+- **Rationale:** Proves the full end-to-end stack (room creation, matchmaking, Socket.IO sync, pure reducer, Redis caching, BullMQ turn timeouts, PostgreSQL persistence, and rematch) with minimal game-rule complexity.
+- **Specification Reference:** Spec v1.4 §3.4, §10.7, §20
+
+---
+
+### ADR-011: Project Repository Root as Authoritative Monorepo Location
+
+- **Category:** Confirmed Architecture
+- **Decision:** The authoritative codebase, monorepo packages, and supporting documentation reside inside `Moxy-Play/` (the Git repository root).
+- **Rationale:** Resolves workspace nesting ambiguity and ensures that all source files and documentation are tracked by Git under `https://github.com/yohannes1230/Moxy-Play`.
+- **Specification Reference:** Spec v1.4 §1.3, §8.3
+
+---
+
+## 2. Proposed Architectural Enhancements (Pending Staged Approval)
+
+_The following items are proposals for future phases. They are NOT active requirements for the MVP launch._
+
+- **PROP-001 (Amharic Localization):** Introduce `packages/shared/locales/am.json` with standard Amharic translations for core UI terms and game controls during Stage 7 (UI Hardening).
+- **PROP-002 (WebRTC Audio Rooms):** Potential future evaluation of opt-in voice chat for private Ludo rooms, strictly deferred post-MVP.
+
+---
+
+## 3. Unresolved Decisions Requiring Owner Confirmation
+
+_The following items require explicit owner decisions before public launch:_
+
+- **DEC-001:** Mini App Short Name for BotFather (`/newapp` registration). Recommended: `arena` (yielding `https://t.me/MOXYPLAYBot/arena`).
+- **DEC-002:** Production Domain and Hosting Provider for Fastify API and Mini App ingress.
+- **DEC-003:** Official Telegram Community Channel URL.
