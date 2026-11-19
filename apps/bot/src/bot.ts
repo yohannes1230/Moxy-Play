@@ -1,11 +1,20 @@
 import { Bot, InlineKeyboard } from 'grammy';
 import { loadEnv } from '@moxy-play/config';
-import { generateReferralToken, defaultReferralTokenStore } from '@moxy-play/shared';
+import {
+  type IReferralTokenRepository,
+  PostgresReferralTokenRepository,
+  defaultReferralTokenRepository,
+} from '@moxy-play/shared';
 
-export function createBot(token?: string): Bot {
+export function createBot(token?: string, referralRepo?: IReferralTokenRepository): Bot {
   const env = loadEnv();
   const botToken = token || env.TELEGRAM_BOT_TOKEN;
   const bot = new Bot(botToken);
+  const repo =
+    referralRepo ||
+    (process.env.DATABASE_URL
+      ? new PostgresReferralTokenRepository()
+      : defaultReferralTokenRepository);
 
   // Command: /start [param]
   bot.command('start', async (ctx) => {
@@ -40,7 +49,7 @@ export function createBot(token?: string): Bot {
         `Our multiplayer games are currently being prepared for upcoming releases:\n\n` +
         `• ⭕❌ *XO (Tic-Tac-Toe)* — Turn-based tactical duels (In Scaffolding)\n` +
         `• 🎲 *Ludo* — Classic 2-4 player board game (Planned)\n` +
-        `• ♟️ *Chess* — Strategic matches with Elo ratings (Planned)\n` +
+        `• ♟️ *Chess* — Classic strategic 2-player board game (Planned)\n` +
         `• 🔴🟡 *Connect Four* — Vertical 4-in-a-row line strategy (Planned)\n` +
         `• ✂️ *Rock Paper Scissors* — Quick simultaneous rounds (Planned)\n` +
         `• 🧠 *Quick Trivia* — Real-time multiplayer trivia (Planned)\n\n` +
@@ -53,7 +62,7 @@ export function createBot(token?: string): Bot {
     );
   });
 
-  // Command: /invite (Generates genuinely opaque cryptographically random referral token, never raw Telegram user ID)
+  // Command: /invite (Generates genuinely opaque cryptographically random referral token, persisted via SHA-256 hash)
   bot.command('invite', async (ctx) => {
     const telegramUserId = ctx.from?.id;
     if (!telegramUserId) {
@@ -65,29 +74,37 @@ export function createBot(token?: string): Bot {
       return;
     }
 
-    // 1. Generate 32-byte cryptographically secure random token (zero Telegram user ID leakage)
-    const { token, tokenHash } = generateReferralToken();
+    try {
+      // 1. Generate 32-byte cryptographically secure random token and persist SHA-256 hash in PostgreSQL
+      const { token } = await repo.createToken(telegramUserId);
 
-    // 2. Persist SHA-256 hash mapping (never plaintext token or exposed user ID in storage)
-    defaultReferralTokenStore.save(telegramUserId, tokenHash);
+      const inviteUrl = `https://t.me/${env.TELEGRAM_BOT_USERNAME}?start=ref_${token}`;
+      const keyboard = new InlineKeyboard().url(
+        'Share Invite Link',
+        `https://t.me/share/url?url=${encodeURIComponent(inviteUrl)}&text=${encodeURIComponent(
+          'Join me on Moxy Play for free multiplayer games!'
+        )}`
+      );
 
-    const inviteUrl = `https://t.me/${env.TELEGRAM_BOT_USERNAME}?start=ref_${token}`;
-    const keyboard = new InlineKeyboard().url(
-      'Share Invite Link',
-      `https://t.me/share/url?url=${encodeURIComponent(inviteUrl)}&text=${encodeURIComponent(
-        'Join me on Moxy Play for free multiplayer games!'
-      )}`
-    );
-
-    await ctx.reply(
-      `🎁 *Invite Friends to Moxy Play*\n\n` +
-        `Share your personal invite link:\n${inviteUrl}\n\n` +
-        `Play with friends once game rooms open!`,
-      {
-        parse_mode: 'Markdown',
-        reply_markup: keyboard,
-      }
-    );
+      await ctx.reply(
+        `🎁 *Invite Friends to Moxy Play*\n\n` +
+          `Share your personal invite link:\n${inviteUrl}\n\n` +
+          `Play with friends once game rooms open!`,
+        {
+          parse_mode: 'Markdown',
+          reply_markup: keyboard,
+        }
+      );
+    } catch (err) {
+      console.error(
+        '[Bot:Invite] Failed to create referral token in repository:',
+        err instanceof Error ? err.message : 'Database error'
+      );
+      await ctx.reply(
+        '⚠️ An error occurred while generating your invitation link. Please try again shortly.',
+        { parse_mode: 'Markdown' }
+      );
+    }
   });
 
   // Command: /rules
@@ -103,9 +120,10 @@ export function createBot(token?: string): Bot {
   // Command: /privacy
   bot.command('privacy', async (ctx) => {
     await ctx.reply(
-      `🔒 *Privacy & Safety*\n\n` +
-        `Moxy Play respects your privacy. We only use your Telegram user ID and display name to create your game session.\n` +
-        `All gameplay is 100% free-to-play with zero pay-to-win mechanics.`,
+      `🔒 *Privacy Information*\n\n` +
+        `Moxy Play processes your Telegram user ID and display name solely to identify your account and establish game sessions.\n` +
+        `No unnecessary personal data is collected or shared.\n\n` +
+        `All MVP games are free-to-play with zero monetary stakes.`,
       { parse_mode: 'Markdown' }
     );
   });
@@ -153,6 +171,7 @@ export async function initializeBot(bot: Bot): Promise<void> {
     { command: 'invite', description: 'Generate personal invite link' },
     { command: 'rules', description: 'Game rules information' },
     { command: 'privacy', description: 'Privacy information' },
+    { command: 'language', description: 'Language support status' },
     { command: 'help', description: 'Support and instructions' },
   ]);
 

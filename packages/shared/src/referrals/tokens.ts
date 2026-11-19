@@ -1,8 +1,29 @@
 import crypto from 'node:crypto';
+import postgres from 'postgres';
+import { drizzle } from 'drizzle-orm/postgres-js';
+import { eq } from 'drizzle-orm';
+import { referralTokens } from '../db/schema.js';
 
 export interface GeneratedReferralToken {
   readonly token: string;
   readonly tokenHash: string;
+}
+
+export interface ReferralTokenRecord {
+  readonly id: string;
+  readonly telegramUserId: number;
+  readonly tokenHash: string;
+  readonly createdAt: Date;
+  readonly expiresAt: Date | null;
+}
+
+export interface IReferralTokenRepository {
+  createToken(
+    telegramUserId: number,
+    expiresInSeconds?: number
+  ): Promise<{ token: string; tokenHash: string; expiresAt: Date | null }>;
+  lookupToken(token: string): Promise<ReferralTokenRecord | null>;
+  close?(): Promise<void>;
 }
 
 /**
@@ -24,8 +45,136 @@ export function hashReferralToken(token: string): string {
 }
 
 /**
- * In-memory referral token store for bot operations and test environments.
- * Maps tokenHash -> telegramUserId
+ * PostgreSQL-backed referral token repository.
+ * Persists token hash and telegram user id mapping in `referral_tokens` table.
+ * Plaintext token is NEVER saved to the database.
+ */
+export class PostgresReferralTokenRepository implements IReferralTokenRepository {
+  private readonly client: postgres.Sql;
+  private readonly db: ReturnType<typeof drizzle>;
+  private readonly ownsClient: boolean;
+
+  constructor(connectionUrlOrClient?: string | postgres.Sql) {
+    if (
+      typeof connectionUrlOrClient === 'function' ||
+      (typeof connectionUrlOrClient === 'object' && connectionUrlOrClient !== null)
+    ) {
+      this.client = connectionUrlOrClient as postgres.Sql;
+      this.ownsClient = false;
+    } else {
+      const url =
+        connectionUrlOrClient ||
+        process.env.DATABASE_URL ||
+        'postgresql://moxy:moxy_dev_password@localhost:5432/moxy_play_dev';
+      this.client = postgres(url, { max: 2, connect_timeout: 5 });
+      this.ownsClient = true;
+    }
+    this.db = drizzle(this.client);
+  }
+
+  public async createToken(
+    telegramUserId: number,
+    expiresInSeconds = 30 * 24 * 3600 // default 30 days
+  ): Promise<{ token: string; tokenHash: string; expiresAt: Date | null }> {
+    const { token, tokenHash } = generateReferralToken();
+    const expiresAt =
+      expiresInSeconds !== undefined && expiresInSeconds !== null
+        ? new Date(Date.now() + expiresInSeconds * 1000)
+        : null;
+
+    await this.db.insert(referralTokens).values({
+      telegramUserId,
+      tokenHash,
+      expiresAt,
+    });
+
+    // Plaintext token returned ONLY to caller for link construction, never stored
+    return { token, tokenHash, expiresAt };
+  }
+
+  public async lookupToken(token: string): Promise<ReferralTokenRecord | null> {
+    const tokenHash = hashReferralToken(token);
+    const rows = await this.db
+      .select()
+      .from(referralTokens)
+      .where(eq(referralTokens.tokenHash, tokenHash))
+      .limit(1);
+
+    if (rows.length === 0) {
+      return null;
+    }
+
+    const record = rows[0];
+    if (!record) {
+      return null;
+    }
+
+    if (record.expiresAt && record.expiresAt.getTime() <= Date.now()) {
+      return null; // Expired
+    }
+
+    return {
+      id: record.id,
+      telegramUserId: record.telegramUserId,
+      tokenHash: record.tokenHash,
+      createdAt: record.createdAt,
+      expiresAt: record.expiresAt,
+    };
+  }
+
+  public async close(): Promise<void> {
+    if (this.ownsClient) {
+      await this.client.end({ timeout: 2 });
+    }
+  }
+}
+
+/**
+ * In-memory referral token repository for isolated unit tests and offline development.
+ */
+export class InMemoryReferralTokenRepository implements IReferralTokenRepository {
+  private readonly records = new Map<string, ReferralTokenRecord>();
+
+  public async createToken(
+    telegramUserId: number,
+    expiresInSeconds = 30 * 24 * 3600
+  ): Promise<{ token: string; tokenHash: string; expiresAt: Date | null }> {
+    const { token, tokenHash } = generateReferralToken();
+    const expiresAt =
+      expiresInSeconds !== undefined && expiresInSeconds !== null
+        ? new Date(Date.now() + expiresInSeconds * 1000)
+        : null;
+    const record: ReferralTokenRecord = {
+      id: crypto.randomUUID(),
+      telegramUserId,
+      tokenHash,
+      createdAt: new Date(),
+      expiresAt,
+    };
+    this.records.set(tokenHash, record);
+    return { token, tokenHash, expiresAt };
+  }
+
+  public async lookupToken(token: string): Promise<ReferralTokenRecord | null> {
+    const tokenHash = hashReferralToken(token);
+    const record = this.records.get(tokenHash);
+    if (!record) return null;
+    if (record.expiresAt && record.expiresAt.getTime() <= Date.now()) {
+      return null;
+    }
+    return record;
+  }
+
+  public clear(): void {
+    this.records.clear();
+  }
+}
+
+export const defaultReferralTokenRepository = new InMemoryReferralTokenRepository();
+
+/**
+ * Legacy in-memory referral token store preserved for backwards compatibility.
+ * @deprecated Use IReferralTokenRepository implementations instead.
  */
 export class ReferralTokenStore {
   private readonly store = new Map<string, { telegramUserId: number; createdAt: Date }>();

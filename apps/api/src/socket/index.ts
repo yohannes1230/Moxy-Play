@@ -69,6 +69,18 @@ export function createSocketAuthMiddleware(jwtSecret: string, nodeEnv: string) {
         );
       }
 
+      // Security Check: Mandatory numeric exp claim is required
+      if (typeof decoded.exp !== 'number' || !Number.isFinite(decoded.exp) || decoded.exp <= 0) {
+        return next(
+          new Error('AUTH_INVALID_TOKEN: Mandatory numeric exp claim is missing or invalid')
+        );
+      }
+
+      const expiresAtMs = decoded.exp * 1000;
+      if (expiresAtMs <= Date.now()) {
+        return next(new Error('AUTH_INVALID_TOKEN: Session JWT has already expired'));
+      }
+
       socket.data.user = {
         userId: decoded.sub,
         username: decoded.username,
@@ -76,13 +88,12 @@ export function createSocketAuthMiddleware(jwtSecret: string, nodeEnv: string) {
         isDevMock: decoded.isDevMock,
       };
 
-      if (decoded.exp) {
-        socket.data.tokenExpiresAtMs = decoded.exp * 1000;
-      }
+      socket.data.tokenExpiresAtMs = expiresAtMs;
 
       next();
-    } catch {
-      return next(new Error('AUTH_INVALID_TOKEN: Session JWT verification failed'));
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : 'Session JWT verification failed';
+      return next(new Error(`AUTH_INVALID_TOKEN: ${detail}`));
     }
   };
 }

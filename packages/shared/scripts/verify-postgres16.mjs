@@ -1,9 +1,19 @@
 import postgres from 'postgres';
 
+function sanitizeConnectionUrl(rawUrl) {
+  if (!rawUrl) return '[undefined-connection-url]';
+  try {
+    const parsed = new URL(rawUrl);
+    return `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
+  } catch {
+    return rawUrl.replace(/:\/\/[^:]+:[^@]+@/, '://[redacted-auth]@');
+  }
+}
+
 const dbUrl =
   process.env.DATABASE_URL || 'postgresql://moxy:moxy_test_password@localhost:5433/moxy_play_test';
 
-console.log('Connecting to PostgreSQL 16 at:', dbUrl);
+console.log('Connecting to PostgreSQL 16 at:', sanitizeConnectionUrl(dbUrl));
 const sql = postgres(dbUrl, {
   connect_timeout: 5,
   max: 1,
@@ -20,6 +30,7 @@ async function run() {
 
   // Fixture setup
   console.log('Setting up integration test fixtures...');
+  await sql`DELETE FROM referral_tokens WHERE telegram_user_id IN (99990001, 99990002)`;
   await sql`DELETE FROM game_events WHERE match_id = ${testMatchId}`;
   await sql`DELETE FROM matches WHERE id = ${testMatchId}`;
   await sql`DELETE FROM rooms WHERE id = ${testRoomId}`;
@@ -135,10 +146,10 @@ async function run() {
     console.error('  FAILED Test 3:', err);
   }
 
-  // Test 4: Foreign keys enforced
+  // Test 4: Foreign keys enforced with SQLSTATE 23503 and explicit constraint names
   total++;
   try {
-    console.log('\n[Test 4] Checking Foreign Key enforcement...');
+    console.log('\n[Test 4] Checking Foreign Key enforcement (SQLSTATE 23503 & constraint names)...');
     const nonExistentMatchId = '99999999-9999-4999-8999-999999999999';
     let caughtFk1 = false;
     try {
@@ -147,8 +158,12 @@ async function run() {
         VALUES (${nonExistentMatchId}, 99, 'act_fk_violation', 'SYSTEM', NULL, 'EVENT', '{}'::jsonb);
       `;
     } catch (err) {
-      caughtFk1 = true;
-      console.log('  PASSED: Foreign key rejected game_event pointing to non-existent match');
+      if (err.code === '23503' && (err.constraint_name || err.message).includes('game_events_match_id_matches_id_fk')) {
+        caughtFk1 = true;
+        console.log('  PASSED: Foreign key (game_events_match_id_matches_id_fk, SQLSTATE 23503) rejected invalid match_id');
+      } else {
+        throw err;
+      }
     }
     if (!caughtFk1) throw new Error('Expected foreign key rejection on invalid match_id');
 
@@ -160,8 +175,12 @@ async function run() {
         VALUES (${nonExistentRoomId}, ${testGameId}, 'v1', 'IN_PROGRESS');
       `;
     } catch (err) {
-      caughtFk2 = true;
-      console.log('  PASSED: Foreign key rejected match pointing to non-existent room');
+      if (err.code === '23503' && (err.constraint_name || err.message).includes('matches_room_id_rooms_id_fk')) {
+        caughtFk2 = true;
+        console.log('  PASSED: Foreign key (matches_room_id_rooms_id_fk, SQLSTATE 23503) rejected invalid room_id');
+      } else {
+        throw err;
+      }
     }
     if (!caughtFk2) throw new Error('Expected foreign key rejection on invalid room_id');
     passed++;
@@ -198,8 +217,76 @@ async function run() {
     console.error('  FAILED Test 5:', err);
   }
 
+  // Test 6: Updated At Database Trigger Execution (trg_users_updated_at)
+  total++;
+  try {
+    console.log('\n[Test 6] Checking updated_at trigger execution (trg_users_updated_at)...');
+    const userRowBefore = await sql`SELECT updated_at FROM users WHERE id = ${testUserId}`;
+    const beforeTime = new Date(userRowBefore[0].updated_at).getTime();
+
+    await new Promise((r) => setTimeout(r, 25));
+    await sql`UPDATE users SET display_name = 'Updated User For Trigger Test' WHERE id = ${testUserId}`;
+
+    const userRowAfter = await sql`SELECT updated_at FROM users WHERE id = ${testUserId}`;
+    const afterTime = new Date(userRowAfter[0].updated_at).getTime();
+
+    if (afterTime <= beforeTime) {
+      throw new Error(`Expected updated_at to increase: before=${beforeTime}, after=${afterTime}`);
+    }
+    console.log(`  PASSED: trg_users_updated_at updated timestamp from ${userRowBefore[0].updated_at.toISOString()} to ${userRowAfter[0].updated_at.toISOString()}`);
+    passed++;
+  } catch (err) {
+    console.error('  FAILED Test 6:', err);
+  }
+
+  // Test 7: Referral Token Persistence, Plaintext Exclusion, and Hash Uniqueness
+  total++;
+  try {
+    console.log('\n[Test 7] Checking Referral Token persistence and hash uniqueness (referral_tokens_token_hash_unique)...');
+    const sampleTokenHash = 'abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789';
+    const telegramUserId = 99990001;
+
+    await sql`DELETE FROM referral_tokens WHERE telegram_user_id IN (${telegramUserId}, 99990002)`;
+
+    // Insert valid token record
+    await sql`
+      INSERT INTO referral_tokens (telegram_user_id, token_hash, expires_at)
+      VALUES (${telegramUserId}, ${sampleTokenHash}, now() + interval '30 days');
+    `;
+
+    // Verify record exists and only hash is stored
+    const tokenRows = await sql`SELECT id, telegram_user_id, token_hash, created_at, expires_at FROM referral_tokens WHERE token_hash = ${sampleTokenHash}`;
+    if (tokenRows.length !== 1) {
+      throw new Error('Expected 1 referral token row to be persisted');
+    }
+    console.log('  PASSED: Referral token hash persisted and retrievable by hash query');
+
+    // Verify duplicate hash is rejected by unique constraint (SQLSTATE 23505)
+    let caughtDup = false;
+    try {
+      await sql`
+        INSERT INTO referral_tokens (telegram_user_id, token_hash, expires_at)
+        VALUES (99990002, ${sampleTokenHash}, now() + interval '30 days');
+      `;
+    } catch (err) {
+      if (err.code === '23505' && (err.constraint_name || err.message).includes('referral_tokens_token_hash_unique')) {
+        caughtDup = true;
+        console.log('  PASSED: referral_tokens_token_hash_unique (SQLSTATE 23505) rejected duplicate token_hash');
+      } else {
+        throw err;
+      }
+    }
+    if (!caughtDup) throw new Error('Expected referral_tokens_token_hash_unique 23505 violation for duplicate token_hash');
+
+    await sql`DELETE FROM referral_tokens WHERE telegram_user_id IN (${telegramUserId}, 99990002)`;
+    passed++;
+  } catch (err) {
+    console.error('  FAILED Test 7:', err);
+  }
+
   // Teardown
   console.log('\nTearing down fixtures...');
+  await sql`DELETE FROM referral_tokens WHERE telegram_user_id IN (99990001, 99990002)`;
   await sql`DELETE FROM game_events WHERE match_id = ${testMatchId}`;
   await sql`DELETE FROM matches WHERE id = ${testMatchId}`;
   await sql`DELETE FROM rooms WHERE id = ${testRoomId}`;

@@ -1,4 +1,9 @@
 import { loadEnv } from '@moxy-play/config';
+import {
+  PostgresReferralTokenRepository,
+  InMemoryReferralTokenRepository,
+  type IReferralTokenRepository,
+} from '@moxy-play/shared';
 import { createBot, initializeBot } from './bot.js';
 import { buildBotServer } from './server.js';
 import type { FastifyInstance } from 'fastify';
@@ -11,17 +16,24 @@ export interface StartedBotService {
 
 export async function startBotApp(): Promise<StartedBotService> {
   const env = loadEnv();
-  const bot = createBot();
-
-  console.log(
-    `Initializing Moxy Play Telegram bot (@${env.TELEGRAM_BOT_USERNAME}) in ${env.NODE_ENV} mode...`
-  );
 
   // Security Guard: OFFLINE_DEV_MODE is strictly prohibited in production
   if (env.NODE_ENV === 'production' && process.env.OFFLINE_DEV_MODE === '1') {
     console.error('[Bot:Fatal] OFFLINE_DEV_MODE cannot be enabled in production.');
     process.exit(1);
   }
+
+  // Choose referral repository based on environment
+  const referralRepo: IReferralTokenRepository =
+    process.env.DATABASE_URL && process.env.OFFLINE_DEV_MODE !== '1'
+      ? new PostgresReferralTokenRepository()
+      : new InMemoryReferralTokenRepository();
+
+  const bot = createBot(undefined, referralRepo);
+
+  console.log(
+    `Initializing Moxy Play Telegram bot (@${env.TELEGRAM_BOT_USERNAME}) in ${env.NODE_ENV} mode...`
+  );
 
   // Mandatory Bot Initialization: Must complete successfully before webhook server accepts traffic
   try {
@@ -84,6 +96,9 @@ export async function startBotApp(): Promise<StartedBotService> {
     console.log('Shutting down Telegram webhook server gracefully...');
     await app.close();
     await bot.stop();
+    if (referralRepo.close) {
+      await referralRepo.close();
+    }
     process.exit(0);
   };
 

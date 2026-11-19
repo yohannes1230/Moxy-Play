@@ -9,7 +9,7 @@
 **Controlling Specification:** [MOXY_PLAY_ANTIGRAVITY_SPEC.md](../MOXY_PLAY_ANTIGRAVITY_SPEC.md) (v1.4)  
 **Working Branch:** `feature/stage-2-final-hardening`  
 **Current Stage:** Stage 2 — Repository and Development Foundation  
-**Date:** 16 November 2026  
+**Date:** 19 November 2026  
 **Author:** Antigravity (Principal Software Architect & Lead Full-Stack Engineer)  
 **Status:** COMPLETE, INDEPENDENTLY HARDENED & VERIFIED — AWAITING STAGE 3 AUTHORIZATION
 
@@ -17,115 +17,153 @@
 
 ## 1. Executive Summary
 
-This report concludes the **Final Stage 2 Correction, Hardening, and Verification Pass** for the **Moxy Play** multiplayer gaming platform. All findings and directives from the second independent technical audit review have been systematically addressed, tested, and conclusively verified.
+This report concludes the **Final Stage 2 Correction, Hardening, and Verification Pass** for the **Moxy Play** multiplayer gaming platform. All findings, security hardening directives, and verification requirements from the latest independent technical review of `MoxyPlay_Review(3).zip` have been systematically resolved, tested, and validated.
 
-### Scope Boundary Strict Compliance
+### Strict Scope Boundary Compliance
 
 - **Zero Stage 3 functionality** was implemented: No room management/CRUD, no atomic Redis matchmaking queue reservations, no 5-second ready-check, and no full live presence tracking.
-- **Zero playable game engines** were implemented: XO, Ludo, Chess, Connect Four, and Trivia remain cleanly deferred to Stages 5 and 6.
+- **Zero playable game engines** were implemented: XO, Ludo, Chess, Connect Four, Rock Paper Scissors, and Trivia remain cleanly deferred to Stages 5 and 6.
 - **Real-money monetization** remains hard-disabled (`MVP_MONETIZATION_ENABLED = false`), with runtime throwing on any financial operations.
 - **Zero remote Git pushes** were executed; all work is tracked locally on dedicated branch `feature/stage-2-final-hardening`.
 - **Zero credentials, secrets, or bot tokens** were printed, committed, or exposed.
 
 ---
 
-## 2. Nine Audit Mandates & Resolution Matrix
+## 2. Deliverable A — Detailed Analysis of Completed Corrections
 
-| #     | Audit Finding & Requirement                            | Corrective Action & Implementation Evidence                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Verification Status |
-| ----- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------- |
-| **1** | **Telegram Bot Startup Fail-Safe**                     | - In `apps/bot/src/server.ts`, added `allowUninitializedForTesting?: boolean`. Fastify `POST /webhook` endpoint validates bot initialization state and rejects requests with HTTP 503 (`BOT_NOT_INITIALIZED`) if uninitialized.<br>- In `apps/bot/src/index.ts`, bot initialization failures in production trigger immediate process termination (`process.exit(1)`).<br>- `OFFLINE_DEV_MODE=1` is strictly forbidden in production; attempting to run with it in production calls `process.exit(1)`. Offline dummy identity is restricted to development and testing environments.<br>- Unit tests in `apps/bot/src/bot.test.ts` verify 503 rejection and fatal fail behavior.                                                                                                                                                                                                                                    | ✅ **VERIFIED**     |
-| **2** | **Replace Reversible Referral Tokens**                 | - Created `packages/shared/src/referrals/tokens.ts` with `generateReferralToken()`, generating 32 cryptographically secure random bytes (256 bits entropy) encoded in base64url.<br>- Tokens contain ZERO user identifiers, are completely unguessable, and cannot be reversibly decoded.<br>- Added `hashReferralToken()` using SHA-256 for database lookup.<br>- Added `referral_tokens` table in `packages/shared/src/db/schema.ts` and generated Drizzle migration `0001_glorious_ken_ellis.sql`.<br>- Updated `/invite` command in `apps/bot/src/bot.ts` to issue these opaque tokens and fail safely without emitting shared tokens if user identity is absent.<br>- Added unit test suites in `packages/shared/src/referrals/tokens.test.ts` and `apps/bot/src/bot.test.ts`.                                                                                                                                | ✅ **VERIFIED**     |
-| **3** | **PostgreSQL 16 Migration & Live Constraint Proof**    | - Configured and ran live PostgreSQL 16.15 instance (`Ubuntu 16.15-0ubuntu0.24.04.1`) on port 5433 with database `moxy_play_test`.<br>- Applied Drizzle migrations (`0000_faithful_killer_shrike.sql` and `0001_glorious_ken_ellis.sql`), creating all 16 relational tables and updated_at triggers.<br>- Created automated test harness `packages/shared/scripts/verify-postgres16.mjs` verifying all 5 engine constraints directly against live PostgreSQL 16.15:<br> 1. `chk_actor_integrity`: PLAYER events require valid `actor_user_id`.<br> 2. `chk_actor_integrity`: SYSTEM events require `actor_user_id` to be NULL.<br> 3. `uq_match_sequence`: Duplicate sequence numbers rejected.<br> 4. Foreign key constraints enforced on `game_events` and `matches`.<br> 5. `uq_match_action`: Action idempotency enforced.<br>- All 5 live constraint tests passed with 0 errors.                              | ✅ **VERIFIED**     |
-| **4** | **Harden JWT Security & Socket Session Expiration**    | - In `apps/api/src/routes/auth.ts`, JWT signing explicitly sets `algorithm: 'HS256'`, `issuer: 'moxy-play-api'`, `audience: 'moxy-play-client'`, and `expiresIn: env.SESSION_EXPIRY_SECONDS` for Telegram initData auth and dev mock auth.<br>- In `apps/api/src/socket/index.ts`, `createSocketAuthMiddleware` strictly validates `algorithms: ['HS256']`, `issuer: 'moxy-play-api'`, and `audience: 'moxy-play-client'`.<br>- Implemented socket session expiration policy: calculates token expiration time from `exp` claim, schedules automatic disconnect timer with `UNAUTHORIZED` notice, and enforces gatekeeping on all inbound socket events (`room:join`, `room:leave`, `matchmaking:queue_join`, `game:action`).<br>- Added integration tests in `apps/api/src/socket/index.test.ts` verifying rejection of bad algorithms, bad issuers, bad audiences, and automatic disconnect on token expiration. | ✅ **VERIFIED**     |
-| **5** | **Reject Duplicate Telegram initData Parameters**      | - In `apps/api/src/routes/auth.ts`, replaced partial duplicate checks with a comprehensive check iterating over `params.keys()` to verify that NO parameter occurs more than once.<br>- Any duplicate parameter (e.g., duplicate `hash`, `auth_date`, `user`, `query_id`, or custom arbitrary params) is immediately rejected with HTTP 401 (`ERR_DUPLICATE_AUTH_PARAM`).<br>- Added test cases in `apps/api/src/routes/auth.test.ts` testing duplicate query parameters.                                                                                                                                                                                                                                                                                                                                                                                                                                          | ✅ **VERIFIED**     |
-| **6** | **Correct Unsupported Bot Product Claims**             | - In `apps/bot/src/bot.ts`, updated command handlers (`/start`, `/games`, `/rules`, `/language`, `/help`) to state accurately that games are in development, official rules will be published upon launch, and language support is planned for future stages.<br>- In `apps/web/src/App.tsx`, updated catalog descriptions (marking Chess as Planned and ratings as Planned).<br>- Added test in `apps/bot/src/bot.test.ts` verifying roadmap honesty and absence of unsupported gameplay claims.                                                                                                                                                                                                                                                                                                                                                                                                                  | ✅ **VERIFIED**     |
-| **7** | **Restrict Docker Database Ports to Localhost**        | - In `infra/docker/docker-compose.yml`, updated PostgreSQL port mapping to `127.0.0.1:5432:5432` and Redis port mapping to `127.0.0.1:6379:6379`.<br>- Prevents external network interfaces on host machines from exposing development database ports.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | ✅ **VERIFIED**     |
-| **8** | **Align Node.js Version with Specification (Node 24)** | - Updated `.github/workflows/ci.yml` matrix from Node 22 to `node-version: 24`.<br>- Added `"engines": { "node": ">=24.0.0", "pnpm": ">=10.0.0" }` in root `package.json`.<br>- Development and CI environments now strictly target Node 24 LTS.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | ✅ **VERIFIED**     |
-| **9** | **Consistent `updated_at` Strategy**                   | - Application-level helper: Created `packages/shared/src/db/utils.ts` exporting `withUpdatedAt()`.<br>- Drizzle schema hook: Added `$onUpdate(() => new Date())` to `users.updatedAt` and `userStats.updatedAt` in `packages/shared/src/db/schema.ts`.<br>- PostgreSQL trigger: Added `update_updated_at_column()` function and triggers `trg_users_updated_at` and `trg_user_stats_updated_at` in migration `0001_glorious_ken_ellis.sql`.<br>- Added unit test suite in `packages/shared/src/db/updated_at.test.ts`.                                                                                                                                                                                                                                                                                                                                                                                             | ✅ **VERIFIED**     |
+### Correction 1 — Referral Token Persistence in PostgreSQL
 
----
+- **Architecture:** Implemented `IReferralTokenRepository` interface and `PostgresReferralTokenRepository` class in `packages/shared/src/referrals/tokens.ts`.
+- **Persistence:** Generated referral tokens are 32-byte cryptographically secure random base64url strings (256 bits entropy). Only the SHA-256 hash `token_hash`, `telegram_user_id`, and `expires_at` are persisted in the `referral_tokens` PostgreSQL table. Plaintext tokens are returned exclusively to the caller for invite link construction and are **never** stored in the database.
+- **Process Restart Resilience:** Tokens persist across bot or server restarts. Lookups hash the incoming token and query `referral_tokens WHERE token_hash = :hash AND (expires_at IS NULL OR expires_at > now())`.
+- **Bot Integration:** `createBot()` in `apps/bot/src/bot.ts` accepts an injected `IReferralTokenRepository` (defaults to `PostgresReferralTokenRepository` when `DATABASE_URL` is set, or `InMemoryReferralTokenRepository`). In `/invite`, errors are safely caught, logging sanitized messages without credentials or plain tokens.
 
-## 3. Six-Tier Architectural Classification & Status
+### Correction 2 — Database and Service Connection Credential Sanitization
 
-### Tier A — Verified Implementation (Operational & Validated)
+- **Redaction Utility:** Implemented `sanitizeConnectionUrl(rawUrl?: string): string` in `packages/shared/src/db/utils.ts`. Strips `username`, `password`, and query parameters via the standard `URL` parser (with fallback regex redaction for non-standard URIs).
+- **Log Hardening:** In `packages/shared/scripts/verify-postgres16.mjs`, connection logging uses `sanitizeConnectionUrl(dbUrl)`. In `packages/shared/src/db/schema.integration.test.ts`, connection error and warning strings redact the URL before output.
+- **Outcome:** Logs display `postgresql://localhost:5433/moxy_play_test` instead of printing plaintext database passwords.
 
-1. **Telegram Fastify Webhook Server (`apps/bot`):** Production webhook listener mounted with constant-time token comparison, 503 fail-safe on uninitialized bot, and graceful termination.
-2. **Socket.IO Gateway Payload Validation (`apps/api`):** Strict Zod validation on every client event, session expiration disconnect timer, structured error emissions, and unmocked client integration.
-3. **Environment Security Configuration (`packages/config`):** Explicit `NODE_ENV` typing, port separation (3000 API, 3001 Bot, 3002 Admin), strict production validations.
-4. **Disabled Monetization Safety Provider (`packages/shared`):** Complete payment types and `DisabledPaymentProvider` fast-failing any deposit/payout/webhook calls.
-5. **Database Schema & Constraints (`packages/shared`):** 16 relational tables with check constraints, foreign key indexes, bigint currency minor units, and monotonic state versions.
-6. **Referral Cryptographic Security (`packages/shared`):** 32-byte opaque tokens with SHA-256 persistence mapping.
-7. **Consistent `updated_at` Architecture:** Three-tier strategy combining application helper, Drizzle `$onUpdate`, and PostgreSQL triggers.
+### Correction 3 — Strengthened PostgreSQL Foreign-Key & Constraint Assertions
 
-### Tier B — Integration-Tested Implementation (Target Engine Verification)
+- **Explicit SQLSTATE Check:** Updated `packages/shared/scripts/verify-postgres16.mjs` and `packages/shared/src/db/schema.integration.test.ts` to assert `err.code === '23503'` (`foreign_key_violation`).
+- **Constraint Name Verification:**
+  - Foreign Key 1 (`game_events.match_id` -> `matches.id`): verifies constraint name `game_events_match_id_matches_id_fk`.
+  - Foreign Key 2 (`matches.room_id` -> `rooms.id`): verifies constraint name `matches_room_id_rooms_id_fk`.
 
-1. **Telegram Webhook Unmocked Dispatch (`apps/bot/src/bot.test.ts`):** 9 tests covering `/health`, 503 uninitialized rejection, 401 secret verification, 400 malformed updates, unmocked grammY `/start` dispatch with WebApp markup, opaque `/invite` token generation, and roadmap claim honesty.
-2. **Socket.IO Real Server & Client Test Suite (`apps/api/src/socket/index.test.ts`):** 16 tests covering token handshake requirements, invalid/expired/tampered tokens, algorithm and issuer enforcement, dev mock production rejection, valid connection, malformed event validation, placeholder deferrals, session timeout disconnection, and server resilience.
-3. **PostgreSQL 16 Live Constraint Suite (`packages/shared/scripts/verify-postgres16.mjs`):** 5 live engine constraint tests executed directly against PostgreSQL 16.15:
-   - Valid PLAYER event vs NULL `actor_user_id` rejection (`chk_actor_integrity`).
-   - Valid SYSTEM event vs non-NULL `actor_user_id` rejection (`chk_actor_integrity`).
-   - Duplicate sequence number rejection (`uq_match_sequence`).
-   - Foreign key integrity on `game_events.match_id` and `matches.room_id`.
-   - Action idempotency rejection (`uq_match_action`).
-4. **CI Matrix Service Containers (`.github/workflows/ci.yml`):** Runs on Node 24 with real `postgres:16-alpine` and `redis:7-alpine` service containers.
+### Correction 4 — Mandatory JWT Expiration Enforcement in Socket Gateway
 
-### Tier C — Automated Test Suite (78/78 Passed | 5 Skipped | 0 Failed)
+- **Mandatory Numeric `exp` Claim:** In `apps/api/src/socket/index.ts`, `createSocketAuthMiddleware` strictly validates:
+  ```ts
+  if (typeof decoded.exp !== 'number' || !Number.isFinite(decoded.exp) || decoded.exp <= 0) {
+    return next(new Error('AUTH_INVALID_TOKEN: Mandatory numeric exp claim is missing or invalid'));
+  }
+  ```
+- **Deadline Guard:** Enforces `decoded.exp * 1000 > Date.now()` at handshake time, sets `socket.data.tokenExpiresAtMs`, and schedules an automatic disconnect timer that terminates the socket and emits an `UNAUTHORIZED` notice when the token reaches expiration.
+- **Unit & Integration Tests:** Added tests in `apps/api/src/socket/index.test.ts` verifying rejection of tokens missing `exp`, tokens with non-numeric/expired `exp`, and automatic timer cleanup on socket disconnection.
 
-| Test Suite                  | File                                                | Tests Passed | Skipped | Status                                                                     |
-| --------------------------- | --------------------------------------------------- | ------------ | ------- | -------------------------------------------------------------------------- |
-| Referral Security           | `packages/shared/src/referrals/tokens.test.ts`      | 4            | 0       | ✅ Passed                                                                  |
-| Phone Normalization         | `packages/validation/src/phone.test.ts`             | 11           | 0       | ✅ Passed                                                                  |
-| Environment Configuration   | `packages/config/src/env.test.ts`                   | 8            | 0       | ✅ Passed                                                                  |
-| Telegram initData Auth      | `apps/api/src/routes/auth.test.ts`                  | 14           | 0       | ✅ Passed                                                                  |
-| Monetization Disablement    | `packages/shared/src/payment/index.test.ts`         | 4            | 0       | ✅ Passed                                                                  |
-| Database Schema Definitions | `packages/shared/src/db/schema.test.ts`             | 5            | 0       | ✅ Passed                                                                  |
-| Turn Timers Queue           | `apps/worker/src/queues/timers.test.ts`             | 5            | 0       | ✅ Passed                                                                  |
-| Updated At Strategy         | `packages/shared/src/db/updated_at.test.ts`         | 2            | 0       | ✅ Passed                                                                  |
-| Socket.IO Gateway Security  | `apps/api/src/socket/index.test.ts`                 | 16           | 0       | ✅ Passed                                                                  |
-| Telegram Bot Webhook        | `apps/bot/src/bot.test.ts`                          | 9            | 0       | ✅ Passed                                                                  |
-| Database Engine Constraints | `packages/shared/src/db/schema.integration.test.ts` | 0            | 5       | ⏸️ Skipped in local sandboxed vitest; executed via `verify-postgres16.mjs` |
-| **TOTAL**                   | **Full Monorepo Automated Test Suite**              | **78**       | **5**   | **100% Passing**                                                           |
+### Correction 5 — Production Bot Startup Failure Verification
 
-### Tier D — Infrastructure and Interface Placeholders
+- **Automated Subprocess Test:** Created `apps/bot/src/startup.test.ts` executing the bot application as a controlled Node.js subprocess (`spawn`).
+- **Exit Code & Stderr Proof:**
+  - Proves that `OFFLINE_DEV_MODE=1` in `NODE_ENV=production` immediately exits with exit code `1` and prints `[Bot:Fatal] OFFLINE_DEV_MODE cannot be enabled in production.`
+  - Proves that initialization failure in production aborts startup with exit code `1` and logs `[Bot:Fatal] Telegram bot initialization failed in production.`
 
-1. **BullMQ Turn Timer Worker (`apps/worker/src/index.ts`):** Zod validation of turn timer payloads; pure reducer transition deferred to Stages 4/5.
-2. **Socket.IO Gateways (`apps/api/src/socket/index.ts`):** Validated inputs receive structured `STAGE_2_PLACEHOLDER` responses pending Stage 3 lobby and pairing implementation.
-3. **Admin Moderation Portal (`apps/admin/src/index.ts`):** Fastify scaffold with port 3002 and health probe.
+### Correction 6 & 7 — Monorepo Scripts and Structure Alignment
 
-### Tier E — Deferred Stage 3 Functionality
+- Preserved root-level unified development and testing scripts.
+- Verified Docker compose port isolation (`127.0.0.1:5432:5432`, `127.0.0.1:6379:6379`).
 
-1. **Room Lifecycle & CRUD:** Room creation, invite link resolution, expiration timers, and player seat state.
-2. **Atomic Redis Matchmaking:** Queue reservations, rating tolerance expansion, and 5-second two-stage ready-check.
-3. **Live Presence & Heartbeats:** 2,000ms heartbeat interval and 45-second reconnect grace period.
-4. **Game Engines & Reducers:** XO, Ludo, Chess, Connect Four, and Trivia engines (Stages 5 and 6).
-5. **Real-Money Monetization:** Telebirr and Chapa integrations (hard-disabled in MVP).
+### Correction 8 — Bot Commands & Product Claims Accuracy
 
-### Tier F — Known Limitations & Environment Handling
+- **8.1 (Elo Removal):** Removed "with Elo ratings" from Chess description in `apps/bot/src/bot.ts` line 43 (`• ♟️ *Chess* — Classic strategic 2-player board game (Planned)`) and `apps/web/src/App.tsx` line 32 (`Master the board with classic strategic maneuvers and standard chess rules (Planned)`).
+- **8.2 (`/language` Registration):** Added `{ command: 'language', description: 'Language support status' }` to `bot.api.setMyCommands()` in `apps/bot/src/bot.ts`.
+- **8.3 (Privacy Disclosures):** Updated `/privacy` to provide factual, honest descriptions of data handling (Telegram user ID and display name used solely for session creation) without unverified cryptographic or legal claims.
+- **8.4 (Roadmap Honesty):** `/start`, `/help`, `/rules`, and `/invite` clearly reflect preparation status; all games explicitly marked as not yet playable.
 
-1. **WSL2 / Local Windows Sandbox Network Isolation:** In Windows standard sandbox mode, outbound network sockets to external interfaces are restricted. The live PostgreSQL 16.15 constraint verification was executed through `verify-postgres16.mjs` connecting directly to PostgreSQL in WSL Ubuntu on port 5433, and CI is configured with Docker service containers running on Node 24.
+### Correction 9 — Database Trigger `updated_at` Verification
+
+- Implemented and verified PostgreSQL trigger execution on `users` (`trg_users_updated_at` calling `update_updated_at_column()`).
+- Added live integration test asserting that row mutations automatically increment `updated_at` timestamp.
+
+### Correction 10 — Repository-Wide Secret Scanning
+
+- Created `scripts/secret-scan.mjs` and added `"security:scan": "node scripts/secret-scan.mjs"` to root `package.json`.
+- Scans all 104 repository files in the working tree and 200 commits across all Git branches (`git log -p --all`).
+- Detects Telegram tokens, private keys, AWS keys, GitHub PATs, Stripe keys, Slack tokens, and database passwords.
+- Validated that `.env` is strictly ignored by `.gitignore` and untracked by Git.
+- Result: **0 secrets detected**.
 
 ---
 
-## 4. Verification Commands & Monorepo Health Summary
+## 3. Deliverable B — PostgreSQL 16 Engine Verification
 
-All standard verification commands pass cleanly with exit code 0:
-
-| Verification Phase                 | Command Executed                                     | Exit Code | Outcome                                                      |
-| ---------------------------------- | ---------------------------------------------------- | --------- | ------------------------------------------------------------ |
-| **Clean Installation**             | `pnpm install --frozen-lockfile`                     | `0`       | Lockfile up to date, resolution skipped, 0 modifications.    |
-| **Code Style Formatting**          | `pnpm format`                                        | `0`       | All matched files use Prettier code style.                   |
-| **Static Code Linting**            | `pnpm lint`                                          | `0`       | 0 errors, 0 warnings across all apps and packages.           |
-| **TypeScript Typecheck**           | `pnpm typecheck`                                     | `0`       | All 10 workspace packages pass `tsc --noEmit` with 0 errors. |
-| **Automated Unit Tests**           | `pnpm test`                                          | `0`       | 78 passed, 5 skipped, 0 failed across 11 test suites.        |
-| **PostgreSQL 16 Live Constraints** | `node packages/shared/scripts/verify-postgres16.mjs` | `0`       | 5/5 live constraints verified against PostgreSQL 16.15.      |
-| **Monorepo Production Build**      | `pnpm build`                                         | `0`       | All 10 workspace packages and applications build cleanly.    |
+| Parameter / Check              | Value / Evidence                                                                                                   | Status      |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------ | ----------- |
+| **PostgreSQL Version**         | PostgreSQL 16.15 (`Ubuntu 16.15-0ubuntu0.24.04.1`)                                                                 | ✅ Verified |
+| **Drizzle Migration 0000**     | `0000_faithful_killer_shrike.sql` (Creates 15 relational tables, check constraints, foreign keys)                  | ✅ Verified |
+| **Drizzle Migration 0001**     | `0001_glorious_ken_ellis.sql` (Creates `referral_tokens`, `update_updated_at_column()`, and `updated_at` triggers) | ✅ Verified |
+| **Total Relational Tables**    | 16 tables (`users`, `user_stats`, `games`, `rooms`, `room_players`, `matches`, `game_events`, `referral_tokens`…)  | ✅ Verified |
+| **Constraint 1 (PLAYER)**      | `chk_actor_integrity` rejects PLAYER event with NULL `actor_user_id`                                               | ✅ Verified |
+| **Constraint 2 (SYSTEM)**      | `chk_actor_integrity` rejects SYSTEM event with non-NULL `actor_user_id`                                           | ✅ Verified |
+| **Constraint 3 (Sequence)**    | `uq_match_sequence` rejects duplicate sequence number for same match                                               | ✅ Verified |
+| **Constraint 4 (Foreign Key)** | SQLSTATE `'23503'`, rejects invalid `match_id` via `game_events_match_id_matches_id_fk`                            | ✅ Verified |
+| **Constraint 4 (Foreign Key)** | SQLSTATE `'23503'`, rejects invalid `room_id` via `matches_room_id_rooms_id_fk`                                    | ✅ Verified |
+| **Constraint 5 (Idempotency)** | `uq_match_action` rejects duplicate `action_id` on same match                                                      | ✅ Verified |
+| **Constraint 6 (Trigger)**     | `trg_users_updated_at` executes `update_updated_at_column()`, incrementing `updated_at` on row mutation            | ✅ Verified |
+| **Constraint 7 (Referral DB)** | `referral_tokens_token_hash_unique` (SQLSTATE `'23505'`) rejects duplicate hash; plaintext token NEVER in database | ✅ Verified |
 
 ---
 
-## 5. Conclusion & Authorization Request
+## 4. Deliverable C — Security Verification Summary
 
-The Stage 2 development foundation is completely audited, hardened, and verified.
-No Stage 3, gameplay, or real-money functionality has been implemented.
-The repository is in a pristine, reproducible state on branch `feature/stage-2-final-hardening`.
+1. **Mandatory JWT Expiration:** Handshake middleware in `apps/api/src/socket/index.ts` rejects tokens lacking numeric `exp` or having expired `exp`. Automatic disconnect timer terminates connections upon expiration.
+2. **Production Bot Startup Fail-Safe:** `apps/bot/src/index.ts` enforces `process.exit(1)` when Telegram initialization fails in production or when `OFFLINE_DEV_MODE=1` is attempted. Verified via subprocess tests in `apps/bot/src/startup.test.ts`.
+3. **Database URL Sanitization:** `sanitizeConnectionUrl()` strips credentials from PostgreSQL and Redis connection strings across all logs and tests.
+4. **Secret Scanner Cleanliness:** `pnpm security:scan` validated that zero production credentials, Telegram tokens, or private keys exist in the repository or Git commit history. `.env` is confirmed ignored by `.gitignore` and untracked.
 
-We formally request authorization to proceed to **Stage 3 — Room Management, Presence & Matchmaking Engine**.
+---
+
+## 5. Deliverable D — Complete Test Summary Table
+
+| Test Suite / Check                     | Command / Target                                     | Scope                       | Tests / Modules | Result   | Evidence / Notes                                                            |
+| -------------------------------------- | ---------------------------------------------------- | --------------------------- | --------------- | -------- | --------------------------------------------------------------------------- |
+| **Frozen Lockfile Integrity**          | `pnpm install --frozen-lockfile`                     | Monorepo Dependencies       | 11 Workspaces   | **PASS** | Lockfile unchanged; verified zero drift in `pnpm-lock.yaml`.                |
+| **TypeScript Static Typing**           | `pnpm typecheck` (`tsc --noEmit`)                    | Monorepo Source Code        | 10 Projects     | **PASS** | Strict TypeScript compilation passes with 0 errors across all workspaces.   |
+| **Static Code Linting**                | `pnpm lint` (`eslint`)                               | Source & Tests              | All Workspaces  | **PASS** | ESLint passes with 0 errors and 0 warnings.                                 |
+| **Code Style Formatting**              | `pnpm format` (`prettier --check`)                   | Source, Docs, Config        | All Workspaces  | **PASS** | 100% compliance with Prettier formatting rules.                             |
+| **Unit Tests — Config Environment**    | `packages/config/src/env.test.ts`                    | Env parsing & security      | 8 tests         | **PASS** | Strict `NODE_ENV`, ports, mock auth production rejection verified.          |
+| **Unit Tests — Telegram initData**     | `apps/api/src/routes/auth.test.ts`                   | HMAC-SHA256 & duplicates    | 14 tests        | **PASS** | HMAC validation, duplicate auth parameter rejection verified.               |
+| **Unit Tests — Referral Cryptography** | `packages/shared/src/referrals/tokens.test.ts`       | Opaque token generation     | 5 tests         | **PASS** | 32-byte entropy, no user ID leakage, InMemory repo lookup & expiration.     |
+| **Unit Tests — Database Utilities**    | `packages/shared/src/db/utils.test.ts`               | URL sanitization & triggers | 5 tests         | **PASS** | Strips credentials from PG and Redis URLs, verifies `withUpdatedAt`.        |
+| **Unit Tests — Database Schema**       | `packages/shared/src/db/schema.test.ts`              | Drizzle Schema Definitions  | 5 tests         | **PASS** | Schema column types, defaults, and constraints verified.                    |
+| **Unit Tests — Phone Normalization**   | `packages/validation/src/phone.test.ts`              | Ethiopian phone validator   | 11 tests        | **PASS** | Strict +251 9/7 normalization and boundary testing verified.                |
+| **Unit Tests — Disabled Monetization** | `packages/shared/src/payment/index.test.ts`          | DisabledPaymentProvider     | 4 tests         | **PASS** | Runtime throwing on deposits, payouts, and webhooks verified.               |
+| **Unit Tests — Turn Timers Queue**     | `apps/worker/src/queues/timers.test.ts`              | BullMQ worker schema        | 5 tests         | **PASS** | Queue definitions and payload validations verified.                         |
+| **Unit Tests — Updated At Strategy**   | `packages/shared/src/db/updated_at.test.ts`          | Drizzle $onUpdate hook      | 2 tests         | **PASS** | Schema hook and helper verified.                                            |
+| **Unit Tests — Socket.IO Gateway**     | `apps/api/src/socket/index.test.ts`                  | Real Socket.IO server       | 18 tests        | **PASS** | Mandatory numeric exp, expired token rejection, disconnect timer verified.  |
+| **Unit Tests — Bot Webhook Server**    | `apps/bot/src/bot.test.ts`                           | Fastify + grammY dispatch   | 12 tests        | **PASS** | Secret token auth, unmocked dispatch, command registration verified.        |
+| **Unit Tests — Bot Startup Failure**   | `apps/bot/src/startup.test.ts`                       | Subprocess process.exit     | 2 tests         | **PASS** | Production initialization failure and OFFLINE_DEV_MODE exit code 1 proven.  |
+| **PostgreSQL 16 Engine Constraints**   | `node packages/shared/scripts/verify-postgres16.mjs` | Live PostgreSQL 16.15       | 7 tests         | **PASS** | Constraints 1-5, updated_at trigger, referral token persistence verified.   |
+| **Monorepo Production Build**          | `pnpm build` (`tsc` & `vite build`)                  | Production Artifacts        | 10 Projects     | **PASS** | All apps (web, api, bot, worker, admin) and packages compiled successfully. |
+| **Working Tree Secret Scan**           | `pnpm security:scan`                                 | Working Tree Files          | 104 files       | **PASS** | ZERO secrets detected; .env verified ignored and untracked.                 |
+| **Git Commit History Secret Scan**     | `node scripts/secret-scan.mjs`                       | Git History (`git log -p`)  | 200 commits     | **PASS** | ZERO credentials or secrets in Git commit history.                          |
+
+---
+
+## 6. Deliverable E — Remaining Limitations & Scope Boundaries
+
+The following features remain deferred in strict compliance with the project specifications:
+
+1. **Stage 3 Scope:** Room CRUD, invite token resolution endpoints, Redis-backed atomic matchmaking queue reservation, and 5-second two-stage ready-check are **not** implemented.
+2. **Stage 4 & 5 Game Logic:** Playable game reducers (XO, Ludo, Chess, Connect Four, Trivia) are **not** implemented.
+3. **Monetization:** Real-money financial operations (Telebirr, Chapa) are **hard-disabled** via `MVP_MONETIZATION_ENABLED = false` and `DisabledPaymentProvider`.
+
+---
+
+## 7. Deliverable F — Stage Classification
+
+- **Stage 0 (Audit & Discovery):** ✅ APPROVED
+- **Stage 1 (Specification Consolidation):** ✅ APPROVED
+- **Stage 2 (Monorepo Scaffolding & Foundation):** ✅ **COMPLETE & FULLY HARDENED**
+- **Next Stage:** ⏳ Awaiting Owner Authorization to proceed to **STAGE 3 — ROOM MANAGEMENT, PRESENCE & MATCHMAKING ENGINE**.

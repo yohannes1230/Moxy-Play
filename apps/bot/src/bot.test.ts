@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { createBot, timingSafeCompare } from './bot.js';
+import { createBot, timingSafeCompare, initializeBot } from './bot.js';
 import { buildBotServer } from './server.js';
-import { defaultReferralTokenStore } from '@moxy-play/shared';
+import { InMemoryReferralTokenRepository } from '@moxy-play/shared';
 
 describe('Telegram Bot Fastify Webhook Integration (Unmocked Dispatch & Hardening)', () => {
   const secretToken = 'test_webhook_secret_at_least_16_chars';
@@ -223,7 +223,8 @@ describe('Telegram Bot Fastify Webhook Integration (Unmocked Dispatch & Hardenin
   });
 
   it('COMMAND /invite: generates genuinely opaque referral token and does NOT expose raw user ID', async () => {
-    const bot = createBot(dummyToken);
+    const referralRepo = new InMemoryReferralTokenRepository();
+    const bot = createBot(dummyToken, referralRepo);
     const outboundCalls: Array<{ method: string; payload: Record<string, unknown> }> = [];
 
     bot.api.config.use(async (_prev, method, payload) => {
@@ -297,8 +298,8 @@ describe('Telegram Bot Fastify Webhook Integration (Unmocked Dispatch & Hardenin
     expect(extractedToken).toBeDefined();
     expect(extractedToken?.length).toBeGreaterThanOrEqual(40); // 32 bytes base64url is 43 chars
 
-    // Verify lookup in store succeeds with the correct referring user
-    const lookupRecord = defaultReferralTokenStore.lookup(extractedToken!);
+    // Verify lookup in repository succeeds with the correct referring user
+    const lookupRecord = await referralRepo.lookupToken(extractedToken!);
     expect(lookupRecord).toBeDefined();
     expect(lookupRecord?.telegramUserId).toBe(telegramUserId);
   });
@@ -361,6 +362,125 @@ describe('Telegram Bot Fastify Webhook Integration (Unmocked Dispatch & Hardenin
     // Verify honest product claims
     expect(msgText).toContain('In Active Preparation');
     expect(msgText).toContain('not yet playable');
+    expect(msgText).not.toContain('Elo');
     expect(msgText).not.toContain('Real-time Elo ranked matches');
+  });
+
+  it('COMMAND /language: provides accurate language support status', async () => {
+    const bot = createBot(dummyToken);
+    const outboundCalls: Array<{ method: string; payload: Record<string, unknown> }> = [];
+
+    bot.api.config.use(async (_prev, method, payload) => {
+      outboundCalls.push({ method, payload: payload as Record<string, unknown> });
+      if (method === 'getMe') {
+        return {
+          ok: true,
+          result: { id: 123456789, is_bot: true, first_name: 'Moxy Play', username: 'MOXYPLAYBot' },
+        } as never;
+      }
+      return { ok: true, result: {} } as never;
+    });
+
+    await bot.init();
+    const app = await buildBotServer(bot, { secretToken, logLevel: 'silent' });
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/webhook',
+      headers: { 'x-telegram-bot-api-secret-token': secretToken },
+      payload: {
+        update_id: 88804,
+        message: {
+          message_id: 4,
+          date: Math.floor(Date.now() / 1000),
+          chat: { id: 112233, type: 'private' },
+          from: { id: 112233, is_bot: false, first_name: 'Player' },
+          text: '/language',
+          entities: [{ offset: 0, length: 9, type: 'bot_command' }],
+        },
+      },
+    });
+
+    expect(response.statusCode).toBe(200);
+    const sendMsgCall = outboundCalls.find((call) => call.method === 'sendMessage');
+    expect(sendMsgCall).toBeDefined();
+    expect(String(sendMsgCall?.payload.text)).toContain('Language Preferences');
+    expect(String(sendMsgCall?.payload.text)).toContain('English');
+  });
+
+  it('COMMAND /privacy: provides factual and non-exaggerated privacy disclosures', async () => {
+    const bot = createBot(dummyToken);
+    const outboundCalls: Array<{ method: string; payload: Record<string, unknown> }> = [];
+
+    bot.api.config.use(async (_prev, method, payload) => {
+      outboundCalls.push({ method, payload: payload as Record<string, unknown> });
+      if (method === 'getMe') {
+        return {
+          ok: true,
+          result: { id: 123456789, is_bot: true, first_name: 'Moxy Play', username: 'MOXYPLAYBot' },
+        } as never;
+      }
+      return { ok: true, result: {} } as never;
+    });
+
+    await bot.init();
+    const app = await buildBotServer(bot, { secretToken, logLevel: 'silent' });
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/webhook',
+      headers: { 'x-telegram-bot-api-secret-token': secretToken },
+      payload: {
+        update_id: 88805,
+        message: {
+          message_id: 5,
+          date: Math.floor(Date.now() / 1000),
+          chat: { id: 112233, type: 'private' },
+          from: { id: 112233, is_bot: false, first_name: 'Player' },
+          text: '/privacy',
+          entities: [{ offset: 0, length: 8, type: 'bot_command' }],
+        },
+      },
+    });
+
+    expect(response.statusCode).toBe(200);
+    const sendMsgCall = outboundCalls.find((call) => call.method === 'sendMessage');
+    expect(sendMsgCall).toBeDefined();
+    const text = String(sendMsgCall?.payload.text);
+    expect(text).toContain('Privacy Information');
+    expect(text).toContain('free-to-play');
+  });
+
+  it('initializeBot: registers all supported commands including /language with Telegram', async () => {
+    const bot = createBot(dummyToken);
+    const apiCalls: Array<{ method: string; payload: Record<string, unknown> }> = [];
+
+    bot.api.config.use(async (_prev, method, payload) => {
+      apiCalls.push({ method, payload: payload as Record<string, unknown> });
+      if (method === 'getMe') {
+        return {
+          ok: true,
+          result: { id: 123456789, is_bot: true, first_name: 'Moxy Play', username: 'MOXYPLAYBot' },
+        } as never;
+      }
+      return { ok: true, result: {} } as never;
+    });
+
+    await initializeBot(bot);
+
+    const setCommandsCall = apiCalls.find((call) => call.method === 'setMyCommands');
+    expect(setCommandsCall).toBeDefined();
+    const registeredCommands = setCommandsCall?.payload.commands as Array<{
+      command: string;
+      description: string;
+    }>;
+    const commandNames = registeredCommands.map((c) => c.command);
+    expect(commandNames).toContain('start');
+    expect(commandNames).toContain('games');
+    expect(commandNames).toContain('invite');
+    expect(commandNames).toContain('rules');
+    expect(commandNames).toContain('privacy');
+    expect(commandNames).toContain('language');
+    expect(commandNames).toContain('help');
   });
 });

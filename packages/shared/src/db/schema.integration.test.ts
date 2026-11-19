@@ -1,6 +1,8 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import postgres from 'postgres';
 import { runMigrations } from './migrate.js';
+import { sanitizeConnectionUrl } from './utils.js';
+import { PostgresReferralTokenRepository } from '../referrals/tokens.js';
 
 /**
  * DATABASE INTEGRATION TESTS (POSTGRESQL ENGINE CONSTRAINTS)
@@ -9,8 +11,10 @@ import { runMigrations } from './migrate.js';
  * 1. PLAYER events require a valid actor_user_id.
  * 2. SYSTEM events require actor_user_id to be NULL.
  * 3. Duplicate sequence numbers for the same match are rejected.
- * 4. Foreign-key relationships are enforced.
- * 5. Relevant action idempotency constraints are enforced.
+ * 4. Foreign-key relationships are enforced with SQLSTATE 23503 and named constraints.
+ * 5. Action idempotency constraints are enforced (uq_match_action).
+ * 6. Database triggers (trg_users_updated_at) automatically update updated_at on row mutation.
+ * 7. Referral tokens are persisted, hashes enforced unique (23505), and lookable via PostgresReferralTokenRepository.
  *
  * Failure Semantics:
  * - When RUN_DB_TESTS=1, an unreachable PostgreSQL instance causes an immediate hard test failure.
@@ -19,7 +23,8 @@ import { runMigrations } from './migrate.js';
  */
 describe('PostgreSQL Constraint Enforcement (Integration Tests)', () => {
   const dbUrl =
-    process.env.DATABASE_URL || 'postgresql://moxy:moxy_dev_password@localhost:5432/moxy_play_dev';
+    process.env.DATABASE_URL ||
+    'postgresql://moxy:moxy_test_password@localhost:5433/moxy_play_test';
   let sql: ReturnType<typeof postgres> | null = null;
   let isConnected = false;
 
@@ -32,17 +37,18 @@ describe('PostgreSQL Constraint Enforcement (Integration Tests)', () => {
     try {
       sql = postgres(dbUrl, {
         connect_timeout: 2,
-        max: 1,
+        max: 2,
         onnotice: () => {},
       });
       // Test basic connectivity
       await sql`SELECT 1`;
       isConnected = true;
 
-      // Apply migrations so all 15 tables and constraints exist
+      // Apply migrations so all 16 tables, triggers, and constraints exist
       await runMigrations(dbUrl);
 
       // Clean up any leftovers from previous test runs
+      await sql`DELETE FROM referral_tokens WHERE telegram_user_id IN (99990001, 99990002)`;
       await sql`DELETE FROM game_events WHERE match_id = ${testMatchId}`;
       await sql`DELETE FROM matches WHERE id = ${testMatchId}`;
       await sql`DELETE FROM rooms WHERE id = ${testRoomId}`;
@@ -82,11 +88,11 @@ describe('PostgreSQL Constraint Enforcement (Integration Tests)', () => {
 
       if (process.env.RUN_DB_TESTS === '1') {
         throw new Error(
-          `[DATABASE INTEGRATION TEST HARD FAILURE] RUN_DB_TESTS=1 is configured, but PostgreSQL is unreachable at ${dbUrl}. Error: ${err instanceof Error ? err.message : String(err)}`
+          `[DATABASE INTEGRATION TEST HARD FAILURE] RUN_DB_TESTS=1 is configured, but PostgreSQL is unreachable at ${sanitizeConnectionUrl(dbUrl)}. Error: ${err instanceof Error ? err.message : String(err)}`
         );
       } else {
         console.warn(
-          `[INTEGRATION TEST NOTICE] PostgreSQL is not reachable at ${dbUrl}. Tests will be marked as SKIPPED. To enforce database test execution in CI/local, set RUN_DB_TESTS=1.`
+          `[INTEGRATION TEST NOTICE] PostgreSQL is not reachable at ${sanitizeConnectionUrl(dbUrl)}. Tests will be marked as SKIPPED. To enforce database test execution in CI/local, set RUN_DB_TESTS=1.`
         );
       }
     }
@@ -95,6 +101,7 @@ describe('PostgreSQL Constraint Enforcement (Integration Tests)', () => {
   afterAll(async () => {
     if (sql && isConnected) {
       try {
+        await sql`DELETE FROM referral_tokens WHERE telegram_user_id IN (99990001, 99990002)`;
         await sql`DELETE FROM game_events WHERE match_id = ${testMatchId}`;
         await sql`DELETE FROM matches WHERE id = ${testMatchId}`;
         await sql`DELETE FROM rooms WHERE id = ${testRoomId}`;
@@ -173,7 +180,7 @@ describe('PostgreSQL Constraint Enforcement (Integration Tests)', () => {
     ).rejects.toThrow(/uq_match_sequence/i);
   });
 
-  it('Constraint 4: Foreign-key relationships are enforced', async (ctx) => {
+  it('Constraint 4: Foreign-key relationships are enforced with SQLSTATE 23503 and named constraints', async (ctx) => {
     if (!isConnected || !sql) {
       ctx.skip();
       return;
@@ -182,21 +189,35 @@ describe('PostgreSQL Constraint Enforcement (Integration Tests)', () => {
     const nonExistentMatchId = '99999999-9999-4999-8999-999999999999';
 
     // Inserting a game_event referencing a non-existent match must fail FK check
-    await expect(
-      sql`
+    let fk1Error: { code?: string; constraint_name?: string; message: string } | undefined;
+    try {
+      await sql`
         INSERT INTO game_events (match_id, sequence_number, action_id, actor_type, actor_user_id, event_type, payload_json)
         VALUES (${nonExistentMatchId}, 99, 'act_fk_violation', 'SYSTEM', NULL, 'EVENT', '{}'::jsonb);
-      `
-    ).rejects.toThrow();
+      `;
+    } catch (err) {
+      fk1Error = err as { code?: string; constraint_name?: string; message: string };
+    }
+    expect(fk1Error).toBeDefined();
+    expect(fk1Error?.code).toBe('23503');
+    expect(fk1Error?.constraint_name || fk1Error?.message).toContain(
+      'game_events_match_id_matches_id_fk'
+    );
 
     // Inserting a match referencing a non-existent room must fail FK check
     const nonExistentRoomId = '88888888-8888-4888-8888-888888888888';
-    await expect(
-      sql`
+    let fk2Error: { code?: string; constraint_name?: string; message: string } | undefined;
+    try {
+      await sql`
         INSERT INTO matches (room_id, game_id, ruleset_version, status)
         VALUES (${nonExistentRoomId}, ${testGameId}, 'v1', 'IN_PROGRESS');
-      `
-    ).rejects.toThrow();
+      `;
+    } catch (err) {
+      fk2Error = err as { code?: string; constraint_name?: string; message: string };
+    }
+    expect(fk2Error).toBeDefined();
+    expect(fk2Error?.code).toBe('23503');
+    expect(fk2Error?.constraint_name || fk2Error?.message).toContain('matches_room_id_rooms_id_fk');
   });
 
   it('Constraint 5: Action idempotency constraints are enforced (uq_match_action)', async (ctx) => {
@@ -219,5 +240,81 @@ describe('PostgreSQL Constraint Enforcement (Integration Tests)', () => {
         VALUES (${testMatchId}, 21, ${idempotentActionId}, 'SYSTEM', NULL, 'STEP', '{}'::jsonb);
       `
     ).rejects.toThrow(/uq_match_action/i);
+  });
+
+  it('Constraint 6: Database trigger trg_users_updated_at updates updated_at on row mutation', async (ctx) => {
+    if (!isConnected || !sql) {
+      ctx.skip();
+      return;
+    }
+
+    const beforeRows = await sql`SELECT updated_at FROM users WHERE id = ${testUserId}`;
+    expect(beforeRows.length).toBe(1);
+    const beforeRow = beforeRows[0];
+    if (!beforeRow) throw new Error('Expected beforeRow to exist');
+    const beforeTimestamp = new Date(beforeRow.updated_at).getTime();
+
+    // Small delay to ensure timestamp increment
+    await new Promise((r) => setTimeout(r, 25));
+
+    await sql`UPDATE users SET display_name = 'Trigger Test Name' WHERE id = ${testUserId}`;
+
+    const afterRows = await sql`SELECT updated_at FROM users WHERE id = ${testUserId}`;
+    expect(afterRows.length).toBe(1);
+    const afterRow = afterRows[0];
+    if (!afterRow) throw new Error('Expected afterRow to exist');
+    const afterTimestamp = new Date(afterRow.updated_at).getTime();
+
+    expect(afterTimestamp).toBeGreaterThan(beforeTimestamp);
+  });
+
+  it('Constraint 7: Referral tokens persistence, hash uniqueness (23505), and PostgresReferralTokenRepository', async (ctx) => {
+    if (!isConnected || !sql) {
+      ctx.skip();
+      return;
+    }
+
+    const repo1 = new PostgresReferralTokenRepository(sql);
+    const telegramUserId = 99990001;
+
+    // Create a new referral token
+    const { token, tokenHash, expiresAt } = await repo1.createToken(telegramUserId, 3600);
+    expect(token).toBeDefined();
+    expect(tokenHash).toHaveLength(64);
+    expect(expiresAt).toBeInstanceOf(Date);
+
+    // Verify plaintext token is NOT stored in the database
+    const directDbRows = await sql`SELECT * FROM referral_tokens WHERE token_hash = ${tokenHash}`;
+    expect(directDbRows.length).toBe(1);
+    const row = directDbRows[0];
+    if (!row) throw new Error('Expected referral token row');
+    expect(row.token_hash).toBe(tokenHash);
+    expect(JSON.stringify(row)).not.toContain(token);
+
+    // Verify lookup via fresh repo instance (simulating process restart)
+    const repo2 = new PostgresReferralTokenRepository(sql);
+    const lookedUp = await repo2.lookupToken(token);
+    expect(lookedUp).not.toBeNull();
+    expect(lookedUp?.telegramUserId).toBe(telegramUserId);
+    expect(lookedUp?.tokenHash).toBe(tokenHash);
+
+    // Verify duplicate token_hash rejection (SQLSTATE 23505)
+    let dupError: { code?: string; constraint_name?: string; message: string } | undefined;
+    try {
+      await sql`
+        INSERT INTO referral_tokens (telegram_user_id, token_hash, expires_at)
+        VALUES (99990002, ${tokenHash}, now() + interval '30 days');
+      `;
+    } catch (err) {
+      dupError = err as { code?: string; constraint_name?: string; message: string };
+    }
+    expect(dupError).toBeDefined();
+    expect(dupError?.code).toBe('23505');
+    expect(dupError?.constraint_name || dupError?.message).toContain(
+      'referral_tokens_token_hash_unique'
+    );
+
+    // Clean up test token
+    await sql`DELETE FROM referral_tokens WHERE token_hash = ${tokenHash}`;
   });
 });

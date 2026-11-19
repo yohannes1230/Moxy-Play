@@ -29,7 +29,8 @@ const CATALOG: GameInfo[] = [
     slug: 'chess',
     name: 'Chess',
     category: 'STRATEGY',
-    description: 'Master the board with Elo rating and standard chess rules (Planned).',
+    description:
+      'Master the board with classic strategic maneuvers and standard chess rules (Planned).',
     players: '2 Players',
     icon: '♟️',
     color: 'bg-amber-600/20 text-amber-400 border border-amber-500/30',

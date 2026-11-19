@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { generateReferralToken, hashReferralToken, ReferralTokenStore } from './tokens.js';
+import {
+  generateReferralToken,
+  hashReferralToken,
+  ReferralTokenStore,
+  InMemoryReferralTokenRepository,
+} from './tokens.js';
 
 describe('Referral Tokens Security & Management', () => {
   it('generates opaque, cryptographically secure 32-byte tokens', () => {
@@ -62,5 +67,31 @@ describe('Referral Tokens Security & Management', () => {
     // Clear store
     store.clear();
     expect(store.lookup(token)).toBeNull();
+  });
+
+  it('InMemoryReferralTokenRepository handles create, lookup, and expiration', async () => {
+    const repo = new InMemoryReferralTokenRepository();
+    const userId = 55443322;
+
+    // Create token
+    const { token, tokenHash, expiresAt } = await repo.createToken(userId, 3600);
+    expect(token).toBeDefined();
+    expect(tokenHash).toHaveLength(64);
+    expect(expiresAt).toBeInstanceOf(Date);
+
+    // Lookup token
+    const record = await repo.lookupToken(token);
+    expect(record).not.toBeNull();
+    expect(record?.telegramUserId).toBe(userId);
+    expect(record?.tokenHash).toBe(tokenHash);
+
+    // Expired token test
+    const expiredResult = await repo.createToken(userId, -10); // Expired 10s ago
+    const expiredRecord = await repo.lookupToken(expiredResult.token);
+    expect(expiredRecord).toBeNull();
+
+    // Unknown token
+    const unknownRecord = await repo.lookupToken('non-existent-token');
+    expect(unknownRecord).toBeNull();
   });
 });

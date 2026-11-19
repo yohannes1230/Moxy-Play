@@ -78,6 +78,45 @@ describe('Socket.IO Payload Validation & Security (Real Server & Client)', () =>
     expect(capturedError?.message).toContain('AUTH_INVALID_TOKEN');
   });
 
+  it('rejects connection when handshake auth token lacks mandatory exp claim', () => {
+    const middleware = createSocketAuthMiddleware(jwtSecret, 'development');
+    // Generate valid signature without expiresIn
+    const tokenWithoutExp = jwt.sign({ sub: 'usr_no_exp', displayName: 'No Exp' }, jwtSecret, {
+      algorithm: 'HS256',
+      issuer: 'moxy-play-api',
+      audience: 'moxy-play-client',
+    });
+    const mockSocket = { handshake: { auth: { token: tokenWithoutExp }, headers: {} }, data: {} };
+    let capturedError: Error | undefined;
+    middleware(mockSocket, (err) => {
+      capturedError = err;
+    });
+    expect(capturedError?.message).toContain('AUTH_INVALID_TOKEN');
+    expect(capturedError?.message).toContain('Mandatory numeric exp claim is missing or invalid');
+  });
+
+  it('rejects connection when handshake auth token has invalid non-numeric exp claim', () => {
+    const middleware = createSocketAuthMiddleware(jwtSecret, 'development');
+    const tokenWithInvalidExp = jwt.sign(
+      { sub: 'usr_bad_exp', displayName: 'Bad Exp', exp: 0 },
+      jwtSecret,
+      {
+        algorithm: 'HS256',
+        issuer: 'moxy-play-api',
+        audience: 'moxy-play-client',
+      }
+    );
+    const mockSocket = {
+      handshake: { auth: { token: tokenWithInvalidExp }, headers: {} },
+      data: {},
+    };
+    let capturedError: Error | undefined;
+    middleware(mockSocket, (err) => {
+      capturedError = err;
+    });
+    expect(capturedError?.message).toContain('AUTH_INVALID_TOKEN');
+  });
+
   it('rejects connection when handshake auth token is tampered', () => {
     const middleware = createSocketAuthMiddleware(jwtSecret, 'development');
     const tamperedToken = `${validToken.slice(0, -6)}xxxxxx`;
