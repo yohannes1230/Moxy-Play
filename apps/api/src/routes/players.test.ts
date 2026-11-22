@@ -1,0 +1,311 @@
+import { describe, it, expect, beforeEach } from 'vitest';
+import jwt from 'jsonwebtoken';
+import { loadEnv } from '@moxy-play/config';
+import { InMemoryPlayerRepository } from '@moxy-play/shared';
+import { buildServer } from '../server.js';
+
+describe('Player Baseline & Lobby Routes', () => {
+  const env = loadEnv();
+  let playerRepo: InMemoryPlayerRepository;
+  let app: Awaited<ReturnType<typeof buildServer>>['app'];
+
+  beforeEach(async () => {
+    playerRepo = new InMemoryPlayerRepository();
+    const server = await buildServer({ playerRepo });
+    app = server.app;
+  });
+
+  function generateTestToken(userId: string, isDevMock = false) {
+    return jwt.sign(
+      {
+        sub: userId,
+        displayName: 'Test User',
+        isDevMock,
+      },
+      env.JWT_SECRET,
+      {
+        algorithm: 'HS256',
+        issuer: 'moxy-play-api',
+        audience: 'moxy-play-client',
+        expiresIn: 3600,
+      }
+    );
+  }
+
+  describe('GET /api/v1/players/me', () => {
+    it('rejects unauthenticated request with 401', async () => {
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/v1/players/me',
+      });
+
+      expect(res.statusCode).toBe(401);
+      expect(res.json().error.code).toBe('AUTH_TOKEN_REQUIRED');
+    });
+
+    it('returns full player profile for authenticated user', async () => {
+      const { player } = await playerRepo.bootstrapPlayer({
+        id: 99112233,
+        first_name: 'Almaz',
+        username: 'almaz_tg',
+      });
+
+      const token = generateTestToken(player.id);
+
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/v1/players/me',
+        headers: {
+          authorization: `Bearer ${token}`,
+        },
+      });
+
+      expect(res.statusCode).toBe(200);
+      const body = res.json();
+      expect(body.id).toBe(player.id);
+      expect(body.telegramUserId).toBe(99112233);
+      expect(body.displayName).toBe('Almaz');
+      expect(body.telegramUsername).toBe('almaz_tg');
+      expect(body.status).toBe('NEW');
+      expect(body.stats).toEqual({
+        gamesPlayed: 0,
+        wins: 0,
+        losses: 0,
+        draws: 0,
+      });
+    });
+  });
+
+  describe('PATCH /api/v1/players/me', () => {
+    it('updates player display name and locale with validation', async () => {
+      const { player } = await playerRepo.bootstrapPlayer({
+        id: 88223344,
+        first_name: 'Initial Name',
+      });
+
+      const token = generateTestToken(player.id);
+
+      const res = await app.inject({
+        method: 'PATCH',
+        url: '/api/v1/players/me',
+        headers: {
+          authorization: `Bearer ${token}`,
+        },
+        payload: {
+          displayName: 'Updated Name',
+          locale: 'am',
+        },
+      });
+
+      expect(res.statusCode).toBe(200);
+      const body = res.json();
+      expect(body.displayName).toBe('Updated Name');
+      expect(body.locale).toBe('am');
+
+      // Verify repository updated
+      const updated = await playerRepo.findById(player.id);
+      expect(updated?.displayName).toBe('Updated Name');
+      expect(updated?.locale).toBe('am');
+    });
+
+    it('rejects invalid locale with 400', async () => {
+      const { player } = await playerRepo.bootstrapPlayer({
+        id: 77334455,
+        first_name: 'Test',
+      });
+
+      const token = generateTestToken(player.id);
+
+      const res = await app.inject({
+        method: 'PATCH',
+        url: '/api/v1/players/me',
+        headers: {
+          authorization: `Bearer ${token}`,
+        },
+        payload: {
+          locale: 'invalid_lang',
+        },
+      });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error.code).toBe('VALIDATION_ERROR');
+    });
+  });
+
+  describe('POST /api/v1/players/me/accept-terms', () => {
+    it('transitions new user from NEW to ACTIVE upon terms acceptance', async () => {
+      const { player } = await playerRepo.bootstrapPlayer({
+        id: 66445566,
+        first_name: 'NewPlayer',
+      });
+      expect(player.status).toBe('NEW');
+
+      const token = generateTestToken(player.id);
+
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/players/me/accept-terms',
+        headers: {
+          authorization: `Bearer ${token}`,
+        },
+        payload: {
+          acceptedTerms: true,
+          policyVersion: '1.4',
+        },
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json().status).toBe('ACTIVE');
+
+      const updated = await playerRepo.findById(player.id);
+      expect(updated?.status).toBe('ACTIVE');
+    });
+
+    it('rejects terms payload with acceptedTerms: false', async () => {
+      const { player } = await playerRepo.bootstrapPlayer({
+        id: 55556677,
+        first_name: 'DecliningUser',
+      });
+
+      const token = generateTestToken(player.id);
+
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/players/me/accept-terms',
+        headers: {
+          authorization: `Bearer ${token}`,
+        },
+        payload: {
+          acceptedTerms: false,
+        },
+      });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error.code).toBe('VALIDATION_ERROR');
+    });
+  });
+
+  describe('POST /api/v1/players/me/request-deletion', () => {
+    it('transitions player to DELETION_PENDING with confirmation', async () => {
+      const { player } = await playerRepo.bootstrapPlayer({
+        id: 44667788,
+        first_name: 'LeavingPlayer',
+      });
+
+      const token = generateTestToken(player.id);
+
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/players/me/request-deletion',
+        headers: {
+          authorization: `Bearer ${token}`,
+        },
+        payload: {
+          confirmation: 'DELETE_MY_ACCOUNT',
+          reason: 'Switching apps',
+        },
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json().status).toBe('DELETION_PENDING');
+
+      const inRepo = await playerRepo.findById(player.id);
+      expect(inRepo?.status).toBe('DELETION_PENDING');
+    });
+
+    it('rejects deletion request without exact confirmation keyword', async () => {
+      const { player } = await playerRepo.bootstrapPlayer({
+        id: 33778899,
+        first_name: 'TypoPlayer',
+      });
+
+      const token = generateTestToken(player.id);
+
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/players/me/request-deletion',
+        headers: {
+          authorization: `Bearer ${token}`,
+        },
+        payload: {
+          confirmation: 'delete_my_account_please',
+        },
+      });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error.code).toBe('VALIDATION_ERROR');
+    });
+  });
+
+  describe('GET /api/v1/players/:id/public', () => {
+    it('returns public profile for valid user ID, omitting private identifiers', async () => {
+      const { player } = await playerRepo.bootstrapPlayer({
+        id: 22889900,
+        first_name: 'Public Star',
+        username: 'star_player',
+      });
+
+      const res = await app.inject({
+        method: 'GET',
+        url: `/api/v1/players/${player.id}/public`,
+      });
+
+      expect(res.statusCode).toBe(200);
+      const body = res.json();
+      expect(body.id).toBe(player.id);
+      expect(body.displayName).toBe('Public Star');
+      expect(body.telegramUsername).toBe('star_player');
+      expect(body.stats).toBeDefined();
+
+      // Ensure no private telegram IDs or phone numbers exist in public profile
+      expect(body.telegramUserId).toBeUndefined();
+      expect(JSON.stringify(body)).not.toContain('22889900');
+    });
+
+    it('returns 404 for non-existent player ID', async () => {
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/v1/players/non-existent-uuid/public',
+      });
+
+      expect(res.statusCode).toBe(404);
+      expect(res.json().error.code).toBe('PLAYER_NOT_FOUND');
+    });
+  });
+
+  describe('GET /api/v1/lobby', () => {
+    it('returns authenticated lobby data and game catalogue with PLANNED status', async () => {
+      const { player } = await playerRepo.bootstrapPlayer({
+        id: 11990011,
+        first_name: 'LobbyTester',
+      });
+
+      const token = generateTestToken(player.id);
+
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/v1/lobby',
+        headers: {
+          authorization: `Bearer ${token}`,
+        },
+      });
+
+      expect(res.statusCode).toBe(200);
+      const body = res.json();
+      expect(body.player.id).toBe(player.id);
+      expect(body.player.displayName).toBe('LobbyTester');
+      expect(body.catalogue).toBeInstanceOf(Array);
+      expect(body.catalogue.length).toBe(6);
+
+      // Verify all games are explicitly indicated as PLANNED and not playable in Stage 3
+      body.catalogue.forEach((game: { status: string; isPlayable: boolean }) => {
+        expect(game.status).toBe('PLANNED');
+        expect(game.isPlayable).toBe(false);
+      });
+
+      // Verify onboarding payload is present with terms placeholder
+      expect(body.onboarding).toBeDefined();
+      expect(body.onboarding.termsNoticePlaceholder).toContain('DRAFT TERMS PLACEHOLDER');
+    });
+  });
+});

@@ -4,6 +4,7 @@ import jwt from 'jsonwebtoken';
 import { z } from 'zod';
 import { loadEnv } from '@moxy-play/config';
 import { devMockAuthQuerySchema } from '@moxy-play/validation';
+import { type IPlayerRepository, InMemoryPlayerRepository } from '@moxy-play/shared';
 
 export const telegramUserSchema = z.object({
   id: z.number().int().positive({ message: 'User ID must be a positive integer' }),
@@ -76,10 +77,7 @@ export function validateTelegramInitData(
     const dataCheckString = pairs.join('\n');
 
     // 6. Cryptographic HMAC-SHA256 signature verification
-    // Secret key = HMAC_SHA256("WebAppData", botToken)
     const secretKey = crypto.createHmac('sha256', 'WebAppData').update(botToken).digest();
-
-    // Calculated hash = HMAC_SHA256(secretKey, dataCheckString)
     const calculatedHash = crypto
       .createHmac('sha256', secretKey)
       .update(dataCheckString)
@@ -122,8 +120,12 @@ export function validateTelegramInitData(
   }
 }
 
-export const authRoutes: FastifyPluginAsync = async (fastify) => {
+export const authRoutes: FastifyPluginAsync<{ playerRepo?: IPlayerRepository }> = async (
+  fastify,
+  options
+) => {
   const env = loadEnv();
+  const repo = options.playerRepo || fastify.playerRepo || new InMemoryPlayerRepository();
 
   // POST /api/v1/auth/telegram
   fastify.post<{ Body: { initData?: string } }>('/telegram', async (request, reply) => {
@@ -156,13 +158,16 @@ export const authRoutes: FastifyPluginAsync = async (fastify) => {
       });
     }
 
+    // Bootstrap or retrieve persistent player account in database
+    const { player, isNew } = await repo.bootstrapPlayer(validation.user);
+
     const token = jwt.sign(
       {
-        sub: String(validation.user.id),
-        username: validation.user.username,
-        displayName: [validation.user.first_name, validation.user.last_name]
-          .filter(Boolean)
-          .join(' '),
+        sub: player.id,
+        telegramUserId: player.telegramUserId,
+        username: player.telegramUsername,
+        displayName: player.displayName,
+        status: player.status,
       },
       env.JWT_SECRET,
       {
@@ -175,7 +180,8 @@ export const authRoutes: FastifyPluginAsync = async (fastify) => {
 
     return reply.status(200).send({
       token,
-      user: validation.user,
+      user: player,
+      isNew,
     });
   });
 
@@ -194,21 +200,24 @@ export const authRoutes: FastifyPluginAsync = async (fastify) => {
     const parseResult = devMockAuthQuerySchema.safeParse(request.query);
     const mockUserIndex = parseResult.success ? parseResult.data.mockUser : 1;
 
-    const defaultUser = { id: 10001, username: 'test_player_1', displayName: 'Test Player 1' };
-    const mockUsers = [
-      defaultUser,
-      { id: 10002, username: 'test_player_2', displayName: 'Test Player 2' },
-      { id: 10003, username: 'test_player_3', displayName: 'Test Player 3' },
-      { id: 10004, username: 'test_player_4', displayName: 'Test Player 4' },
+    const mockTelegramUsers = [
+      { id: 10001, first_name: 'Test Player 1', username: 'test_player_1' },
+      { id: 10002, first_name: 'Test Player 2', username: 'test_player_2' },
+      { id: 10003, first_name: 'Test Player 3', username: 'test_player_3' },
+      { id: 10004, first_name: 'Test Player 4', username: 'test_player_4' },
     ];
 
-    const selected = mockUsers[mockUserIndex - 1] ?? defaultUser;
+    const selectedTelegramUser = mockTelegramUsers[mockUserIndex - 1] ?? mockTelegramUsers[0]!;
+
+    const { player, isNew } = await repo.bootstrapPlayer(selectedTelegramUser);
 
     const token = jwt.sign(
       {
-        sub: String(selected.id),
-        username: selected.username,
-        displayName: selected.displayName,
+        sub: player.id,
+        telegramUserId: player.telegramUserId,
+        username: player.telegramUsername,
+        displayName: player.displayName,
+        status: player.status,
         isDevMock: true,
       },
       env.JWT_SECRET,
@@ -222,7 +231,8 @@ export const authRoutes: FastifyPluginAsync = async (fastify) => {
 
     return reply.status(200).send({
       token,
-      user: selected,
+      user: player,
+      isNew,
       isDevMock: true,
     });
   });

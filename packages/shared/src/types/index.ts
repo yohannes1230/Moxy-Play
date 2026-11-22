@@ -1,4 +1,5 @@
-export type UserStatus = 'NEW' | 'TERMS_PENDING' | 'ACTIVE' | 'SUSPENDED' | 'DELETED';
+export type UserStatus =
+  'NEW' | 'TERMS_PENDING' | 'ACTIVE' | 'SUSPENDED' | 'DELETION_PENDING' | 'DELETED';
 export type PhoneVerificationStatus = 'PENDING' | 'VERIFIED' | 'FAILED' | 'REVOKED';
 export type GameCategory = 'BOARD' | 'STRATEGY' | 'QUICK' | 'PARTY' | 'CARD';
 export type RoomStatus =

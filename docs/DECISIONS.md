@@ -1,8 +1,8 @@
 # MOXY PLAY — ARCHITECTURAL & PRODUCT DECISIONS REGISTER
 
 **Document Reference:** `docs/DECISIONS.md`  
-**Current Version:** 1.1  
-**Last Updated:** 14 November 2026  
+**Current Version:** 1.2  
+**Last Updated:** 22 November 2026  
 **Status:** Active Governance Document
 
 ---
@@ -124,6 +124,33 @@
 - **Decision:** The authoritative codebase, monorepo packages, and supporting documentation reside inside `Moxy-Play/` (the Git repository root).
 - **Rationale:** Resolves workspace nesting ambiguity and ensures that all source files and documentation are tracked by Git under `https://github.com/yohannes1230/Moxy-Play`.
 - **Specification Reference:** Spec v1.4 §1.3, §8.3
+
+---
+
+### ADR-012: Decoupled Player Application UUID & Privacy-Preserving Session Identity
+
+- **Category:** Locked Security & Privacy Architecture
+- **Decision:** Authenticated session tokens use the player's internal PostgreSQL UUID (`users.id`) as the JWT `sub` claim rather than raw Telegram User ID (`telegram_user_id`). Telegram user IDs are treated as private credentials; public endpoints (`GET /api/v1/players/:id/public`) and social projections strictly omit `telegram_user_id`, phone numbers, and consent records.
+- **Rationale:** Ensures relational integrity with PostgreSQL foreign keys (`matches`, `game_events.actor_user_id`), prevents leak of Telegram account numbers across public multiplayer profiles, and aligns with zero-trust data protection principles.
+- **Specification Reference:** Spec v1.4 §5.3, §9.2, §11.1
+
+---
+
+### ADR-013: Server-Authoritative Player Onboarding Lifecycle
+
+- **Category:** Locked Lifecycle Architecture
+- **Decision:** Players transition through an explicit server-authoritative lifecycle: `NEW` -> `TERMS_PENDING` -> `ACTIVE`, with administrative states `SUSPENDED`, `DELETION_PENDING`, and `DELETED`. Initial account bootstrap creates users in `NEW` status. Access to active multiplayer operations and social features requires passing the `requireActivePlayer` preHandler hook.
+- **Rationale:** Guarantees that players explicitly acknowledge platform terms and legal guidelines before participating in rooms or matchmaking.
+- **Specification Reference:** Spec v1.4 §5.1, §6.1, §11.1
+
+---
+
+### ADR-014: Draft Legal Terms Notice & Boundary
+
+- **Category:** Product & Governance Boundary
+- **Decision:** In the MVP Stage 3 build, legal terms and privacy disclosures are surfaced via a clearly marked draft placeholder (`TERMS_DRAFT_2026_V1`) in `OnboardingModal` and backend consent tracking.
+- **Rationale:** Allows end-to-end technical verification of consent storage and status transitions while explicitly isolating owner/legal counsel approval of final legal prose as a pre-launch gateway.
+- **Specification Reference:** Spec v1.4 §5.1, §6.1
 
 ---
 

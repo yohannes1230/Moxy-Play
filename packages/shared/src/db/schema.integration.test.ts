@@ -354,4 +354,76 @@ describe('PostgreSQL Constraint Enforcement (Integration Tests)', () => {
     await sql2`DELETE FROM referral_tokens WHERE token_hash IN (${tokenHash}, ${expiredTokenHash}, ${computedExpiredHash})`;
     await sql2.end({ timeout: 1 });
   });
+
+  it('Constraint 8: Player account bootstrap, Telegram ID uniqueness (23505), and onboarding lifecycle', async (ctx) => {
+    if (!isConnected || !sql) {
+      ctx.skip();
+      return;
+    }
+
+    const { PostgresPlayerRepository } = await import('../db/players.js');
+    const playerRepo = new PostgresPlayerRepository(sql);
+    const testTgId = 99990099;
+
+    // Clean up test player if leftover
+    await sql`DELETE FROM user_consents WHERE user_id IN (SELECT id FROM users WHERE telegram_user_id = ${testTgId})`;
+    await sql`DELETE FROM users WHERE telegram_user_id = ${testTgId}`;
+
+    // 1. Bootstrap new player: creates user with status 'NEW'
+    const { player: created, isNew } = await playerRepo.bootstrapPlayer({
+      id: testTgId,
+      first_name: 'Integration',
+      last_name: 'Player',
+      username: 'integ_player',
+    });
+
+    expect(isNew).toBe(true);
+    expect(created.status).toBe('NEW');
+    expect(created.telegramUserId).toBe(testTgId);
+    expect(created.displayName).toBe('Integration Player');
+
+    // 2. Re-bootstrap same player: retrieves existing, updates lastSeenAt, does not duplicate
+    const { player: second, isNew: secondIsNew } = await playerRepo.bootstrapPlayer({
+      id: testTgId,
+      first_name: 'Integration',
+      last_name: 'Player',
+      username: 'integ_player_updated',
+    });
+
+    expect(secondIsNew).toBe(false);
+    expect(second.id).toBe(created.id);
+    expect(second.telegramUsername).toBe('integ_player_updated');
+
+    // 3. Direct insert duplicate telegram_user_id must violate unique constraint (SQLSTATE 23505)
+    let dupTgError: { code?: string; constraint_name?: string; message: string } | undefined;
+    try {
+      await sql`
+        INSERT INTO users (telegram_user_id, display_name, status)
+        VALUES (${testTgId}, 'Duplicate Telegram User', 'NEW');
+      `;
+    } catch (err) {
+      dupTgError = err as { code?: string; constraint_name?: string; message: string };
+    }
+    expect(dupTgError).toBeDefined();
+    expect(dupTgError?.code).toBe('23505'); // unique_violation
+    expect(dupTgError?.constraint_name || dupTgError?.message).toContain(
+      'users_telegram_user_id_unique'
+    );
+
+    // 4. Accept terms: transitions to ACTIVE and logs consent in user_consents
+    const activated = await playerRepo.acceptTerms(created.id, '1.4');
+    expect(activated?.status).toBe('ACTIVE');
+
+    const consentRows = await sql`SELECT * FROM user_consents WHERE user_id = ${created.id}`;
+    expect(consentRows.length).toBe(1);
+    expect(consentRows[0]?.consent_type).toBe('TERMS_OF_SERVICE');
+
+    // 5. Request deletion: transitions to DELETION_PENDING
+    const pendingDeletion = await playerRepo.requestDeletion(created.id);
+    expect(pendingDeletion?.status).toBe('DELETION_PENDING');
+
+    // Clean up
+    await sql`DELETE FROM user_consents WHERE user_id = ${created.id}`;
+    await sql`DELETE FROM users WHERE id = ${created.id}`;
+  });
 });

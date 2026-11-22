@@ -170,3 +170,136 @@ describe('Telegram initData Cryptographic Verification', () => {
     expect(result.error).toContain('Duplicate custom_param parameter detected');
   });
 });
+
+describe('Telegram Auth Fastify HTTP Endpoints', () => {
+  const testBotToken = '123456789:ABCdefGHIjklMNOpqrsTUVwxyz';
+
+  function createValidInitData(
+    userData: object | string | null,
+    authDate: number | string = Math.floor(Date.now() / 1000)
+  ) {
+    const params = new URLSearchParams();
+    if (authDate !== null) {
+      params.set('auth_date', String(authDate));
+    }
+    params.set('query_id', 'AAG_TEST_QUERY');
+
+    if (userData !== null) {
+      params.set('user', typeof userData === 'string' ? userData : JSON.stringify(userData));
+    }
+
+    const pairs: string[] = [];
+    params.forEach((value, key) => {
+      if (key !== 'hash') {
+        pairs.push(`${key}=${value}`);
+      }
+    });
+    pairs.sort();
+    const dataCheckString = pairs.join('\n');
+
+    const secretKey = crypto.createHmac('sha256', 'WebAppData').update(testBotToken).digest();
+    const hash = crypto.createHmac('sha256', secretKey).update(dataCheckString).digest('hex');
+
+    params.set('hash', hash);
+    return params.toString();
+  }
+
+  it('authenticates valid Telegram initData, bootstraps user, and returns session JWT', async () => {
+    const { buildServer } = await import('../server.js');
+    const { InMemoryPlayerRepository } = await import('@moxy-play/shared');
+    const playerRepo = new InMemoryPlayerRepository();
+
+    const { app } = await buildServer({ playerRepo });
+    const user = { id: 88776655, first_name: 'Bethlehem', username: 'betty' };
+    const initData = createValidInitData(user);
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/telegram',
+      payload: { initData },
+    });
+
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.token).toBeDefined();
+    expect(body.user.telegramUserId).toBe(88776655);
+    expect(body.user.displayName).toBe('Bethlehem');
+    expect(body.user.status).toBe('NEW');
+    expect(body.isNew).toBe(true);
+
+    // Verify user was persisted in repository
+    const inRepo = await playerRepo.findByTelegramId(88776655);
+    expect(inRepo).not.toBeNull();
+    expect(inRepo?.id).toBe(body.user.id);
+  });
+
+  it('rejects POST /api/v1/auth/telegram when initData is missing', async () => {
+    const { buildServer } = await import('../server.js');
+    const { InMemoryPlayerRepository } = await import('@moxy-play/shared');
+    const playerRepo = new InMemoryPlayerRepository();
+
+    const { app } = await buildServer({ playerRepo });
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/telegram',
+      payload: {},
+    });
+
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.code).toBe('AUTH_MISSING_INIT_DATA');
+  });
+
+  it('rejects POST /api/v1/auth/telegram when initData hash is invalid', async () => {
+    const { buildServer } = await import('../server.js');
+    const { InMemoryPlayerRepository } = await import('@moxy-play/shared');
+    const playerRepo = new InMemoryPlayerRepository();
+
+    const { app } = await buildServer({ playerRepo });
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/telegram',
+      payload: { initData: 'query_id=1&user=%7B%22id%22%3A1%7D&auth_date=1000&hash=wrong_hash' },
+    });
+
+    expect(res.statusCode).toBe(401);
+    expect(res.json().error.code).toBe('AUTH_INVALID_CREDENTIALS');
+  });
+
+  it('allows dev-mock auth in development environment and rejects in non-development', async () => {
+    const { buildServer } = await import('../server.js');
+    const { InMemoryPlayerRepository } = await import('@moxy-play/shared');
+    const playerRepo = new InMemoryPlayerRepository();
+
+    const { app } = await buildServer({ playerRepo });
+
+    // In NODE_ENV === 'test', dev-mock is strictly blocked (returns 404)
+    const testEnvRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/dev-mock?mockUser=2',
+    });
+    expect(testEnvRes.statusCode).toBe(404);
+
+    // When NODE_ENV === 'development', dev-mock succeeds
+    const origNodeEnv = process.env.NODE_ENV;
+    const origMockAuth = process.env.ENABLE_DEV_MOCK_AUTH;
+    try {
+      process.env.NODE_ENV = 'development';
+      process.env.ENABLE_DEV_MOCK_AUTH = 'true';
+
+      const devServer = await buildServer({ playerRepo });
+      const devRes = await devServer.app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/dev-mock?mockUser=2',
+      });
+
+      expect(devRes.statusCode).toBe(200);
+      const body = devRes.json();
+      expect(body.isDevMock).toBe(true);
+      expect(body.user.displayName).toBe('Test Player 2');
+      expect(body.token).toBeDefined();
+    } finally {
+      process.env.NODE_ENV = origNodeEnv;
+      process.env.ENABLE_DEV_MOCK_AUTH = origMockAuth;
+    }
+  });
+});

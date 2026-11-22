@@ -23,9 +23,11 @@ export const users = pgTable(
     telegramUsername: text('telegram_username'),
     displayName: text('display_name').notNull(),
     avatarUrl: text('avatar_url'),
-    status: text('status', { enum: ['NEW', 'TERMS_PENDING', 'ACTIVE', 'SUSPENDED', 'DELETED'] })
+    status: text('status', {
+      enum: ['NEW', 'TERMS_PENDING', 'ACTIVE', 'SUSPENDED', 'DELETION_PENDING', 'DELETED'],
+    })
       .notNull()
-      .default('ACTIVE'),
+      .default('NEW'),
     locale: text('locale').notNull().default('en'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true })
@@ -37,7 +39,7 @@ export const users = pgTable(
   (table) => [
     check(
       'chk_users_status',
-      sql`${table.status} IN ('NEW', 'TERMS_PENDING', 'ACTIVE', 'SUSPENDED', 'DELETED')`
+      sql`${table.status} IN ('NEW', 'TERMS_PENDING', 'ACTIVE', 'SUSPENDED', 'DELETION_PENDING', 'DELETED')`
     ),
   ]
 );

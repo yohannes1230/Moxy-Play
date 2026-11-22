@@ -322,6 +322,71 @@ async function run() {
     console.error('  FAILED Test 7:', err);
   }
 
+  // Test 8: Player Account Bootstrap, Telegram ID Uniqueness (23505), and Onboarding Status Lifecycle
+  total++;
+  try {
+    console.log('\n[Test 8] Checking Player Account bootstrap, Telegram ID uniqueness, and status lifecycle...');
+    const testTgId = 99990099;
+
+    await sql`DELETE FROM user_consents WHERE user_id IN (SELECT id FROM users WHERE telegram_user_id = ${testTgId})`;
+    await sql`DELETE FROM users WHERE telegram_user_id = ${testTgId}`;
+
+    // 1. Insert initial player with status NEW
+    const insertedUser = await sql`
+      INSERT INTO users (telegram_user_id, display_name, status, locale)
+      VALUES (${testTgId}, 'Postgres Test Player', 'NEW', 'en')
+      RETURNING id, status, telegram_user_id;
+    `;
+    if (insertedUser.length !== 1 || insertedUser[0].status !== 'NEW') {
+      throw new Error('Expected player account to be created with status NEW');
+    }
+    const playerId = insertedUser[0].id;
+    console.log('  PASSED: Player account created with status NEW');
+
+    // 2. Duplicate telegram_user_id must fail uniqueness constraint (SQLSTATE 23505)
+    let caughtDupTg = false;
+    try {
+      await sql`
+        INSERT INTO users (telegram_user_id, display_name, status)
+        VALUES (${testTgId}, 'Duplicate Telegram User', 'NEW');
+      `;
+    } catch (err) {
+      if (err.code === '23505' && (err.constraint_name || err.message).includes('users_telegram_user_id_unique')) {
+        caughtDupTg = true;
+        console.log('  PASSED: users_telegram_user_id_unique (SQLSTATE 23505) rejected duplicate telegram_user_id');
+      } else {
+        throw err;
+      }
+    }
+    if (!caughtDupTg) throw new Error('Expected SQLSTATE 23505 for duplicate telegram_user_id');
+
+    // 3. Status transition: accept terms (ACTIVE) and log consent
+    await sql`
+      INSERT INTO user_consents (user_id, consent_type, policy_version)
+      VALUES (${playerId}, 'TERMS_OF_SERVICE', '1.4');
+    `;
+    await sql`UPDATE users SET status = 'ACTIVE' WHERE id = ${playerId}`;
+    const activeCheck = await sql`SELECT status FROM users WHERE id = ${playerId}`;
+    if (activeCheck[0].status !== 'ACTIVE') {
+      throw new Error('Expected status to transition to ACTIVE');
+    }
+    console.log('  PASSED: Status transitioned to ACTIVE with user_consent audit entry');
+
+    // 4. Status transition: deletion request (DELETION_PENDING)
+    await sql`UPDATE users SET status = 'DELETION_PENDING' WHERE id = ${playerId}`;
+    const deletionCheck = await sql`SELECT status FROM users WHERE id = ${playerId}`;
+    if (deletionCheck[0].status !== 'DELETION_PENDING') {
+      throw new Error('Expected status to transition to DELETION_PENDING');
+    }
+    console.log('  PASSED: Status transitioned to DELETION_PENDING');
+
+    await sql`DELETE FROM user_consents WHERE user_id = ${playerId}`;
+    await sql`DELETE FROM users WHERE id = ${playerId}`;
+    passed++;
+  } catch (err) {
+    console.error('  FAILED Test 8:', err);
+  }
+
   // Teardown
   console.log('\nTearing down fixtures...');
   await sql`DELETE FROM referral_tokens WHERE telegram_user_id IN (99990001, 99990002)`;

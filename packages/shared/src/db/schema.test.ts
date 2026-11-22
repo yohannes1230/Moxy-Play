@@ -97,6 +97,7 @@ describe('PostgreSQL Drizzle Schema Definition & AST Verification (Unit Tests)',
       'TERMS_PENDING',
       'ACTIVE',
       'SUSPENDED',
+      'DELETION_PENDING',
       'DELETED',
     ]);
   });

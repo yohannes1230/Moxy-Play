@@ -4,9 +4,16 @@ import { Gamepad2, User } from 'lucide-react';
 export interface HeaderProps {
   displayName?: string;
   avatarUrl?: string | null;
+  status?: string;
+  onOpenProfile?: () => void;
 }
 
-export const Header: React.FC<HeaderProps> = ({ displayName, avatarUrl }) => {
+export const Header: React.FC<HeaderProps> = ({
+  displayName,
+  avatarUrl,
+  status,
+  onOpenProfile,
+}) => {
   return (
     <header className="px-4 py-3 bg-slate-900/60 backdrop-blur-md border-b border-slate-800 flex items-center justify-between sticky top-0 z-40">
       <div className="flex items-center gap-2.5">
@@ -20,7 +27,11 @@ export const Header: React.FC<HeaderProps> = ({ displayName, avatarUrl }) => {
       </div>
 
       <div className="flex items-center gap-2">
-        <div className="flex items-center gap-2 bg-slate-800/80 px-2.5 py-1.2 rounded-full border border-slate-700/60">
+        <button
+          onClick={onOpenProfile}
+          className="flex items-center gap-2 bg-slate-800/80 hover:bg-slate-700/80 active:scale-[0.98] transition px-2.5 py-1.5 rounded-full border border-slate-700/60 cursor-pointer"
+          title="Open Profile & Settings"
+        >
           {avatarUrl ? (
             <img src={avatarUrl} alt="Avatar" className="w-6 h-6 rounded-full object-cover" />
           ) : (
@@ -31,7 +42,14 @@ export const Header: React.FC<HeaderProps> = ({ displayName, avatarUrl }) => {
           <span className="text-xs font-medium text-slate-200 max-w-[100px] truncate">
             {displayName || 'Player'}
           </span>
-        </div>
+          {status && (
+            <span
+              className={`w-2 h-2 rounded-full ${
+                status === 'ACTIVE' ? 'bg-emerald-400' : 'bg-amber-400'
+              }`}
+            />
+          )}
+        </button>
       </div>
     </header>
   );
