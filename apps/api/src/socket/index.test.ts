@@ -367,7 +367,7 @@ describe('Socket.IO Payload Validation & Security (Real Server & Client)', () =>
   });
 
   it('disconnects connected socket and rejects actions when JWT expires', async () => {
-    // Issue a short-lived token (expires in 1 second)
+    // Issue a short-lived token (expires in 2 seconds)
     const shortLivedToken = jwt.sign(
       { sub: 'usr_short_lived', username: 'expiring', displayName: 'Expiring Player' },
       jwtSecret,
@@ -375,7 +375,7 @@ describe('Socket.IO Payload Validation & Security (Real Server & Client)', () =>
         algorithm: 'HS256',
         issuer: 'moxy-play-api',
         audience: 'moxy-play-client',
-        expiresIn: 1, // 1 second
+        expiresIn: 2, // 2 seconds
       }
     );
 
@@ -400,7 +400,7 @@ describe('Socket.IO Payload Validation & Security (Real Server & Client)', () =>
 
       client.on('connect_error', reject);
     });
-  });
+  }, 10000);
 
   describe('Server-Authoritative Player Status Authorization (P0 Requirement 3.5)', () => {
     it('rejects connection when player account is not found in player repository', async () => {

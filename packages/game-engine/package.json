@@ -17,7 +17,8 @@
     "simulate": "tsx scripts/simulate-xo.ts"
   },
   "dependencies": {
-    "@moxy-play/shared": "workspace:*"
+    "@moxy-play/shared": "workspace:*",
+    "chess.js": "^1.4.0"
   },
   "devDependencies": {
     "typescript": "^5.7.2"

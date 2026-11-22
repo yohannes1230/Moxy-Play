@@ -174,6 +174,53 @@
 
 ---
 
+### ADR-017: Multi-Game Pure Reducer Architecture & Server-Injected Entropy
+
+- **Category:** Locked Game Engine Architecture
+- **Decision:** Every game engine implements `GameDefinition<TState, TAction, TPublicState>` with pure, side-effect-free reducer functions. Reducers contain zero database queries, zero Redis calls, zero network I/O, zero clock (`Date.now()`) calls, and zero pseudo-random generation (`Math.random()`). All non-deterministic inputs (dice rolls, starting player selections, trivia question sets) are injected authoritatively at the server boundary via `ActionEnvelope.entropy`.
+- **Rationale:** Guarantees 100% deterministic replayability, enables instant client-side prediction without state divergence, allows zero-drift headless simulation testing, and eliminates non-authoritative client manipulation.
+- **Specification Reference:** Spec v1.4 §10.1, §10.2
+
+---
+
+### ADR-018: Ludo Ethiopian Ruleset (`standard-et-v1`) and Fast Casual (`quick-2p-v1`)
+
+- **Category:** Game Ruleset Specification
+- **Decision:** The Ludo engine provides two distinct variants:
+  1. `standard-et-v1`: 4 players, 4 tokens per player, 8 designated safe squares (starting positions and star squares), token exit requiring a 6, rolling a 6 grants a bonus turn, rolling three consecutive 6s forfeits the turn, capturing opponent tokens returns them to yard, exact roll required for home entry.
+  2. `quick-2p-v1`: 2 players, 2 tokens per player for high-velocity casual play suitable for mobile sessions.
+- **Rationale:** Matches player expectations across the Ethiopian and regional gaming communities while providing a fast mobile format for quick matchmaking.
+- **Specification Reference:** Spec v1.4 §10.7
+
+---
+
+### ADR-019: Encapsulated Pure Chess Adapter with Authoritative Clock Deduction
+
+- **Category:** Game Ruleset Specification
+- **Decision:** The Chess engine encapsulates `chess.js` inside a pure functional wrapper. Full FIDE rules (castling, en passant, promotion, check, checkmate, stalemate, 50-move rule, threefold repetition) are validated deterministically. Turn clocks are managed authoritatively: each player has an active clock (default 300,000ms) with Fischer increments (+2,000ms per move). Clock time is deducted based on `serverTimestampMs - lastMoveTimestampMs`. If the active player's clock reaches 0, the engine enforces immediate flag fall timeout forfeit.
+- **Rationale:** Offloads complex chess rule validation to a tested industry standard while maintaining strict server authority over move timestamps, time control, and forfeit logic.
+- **Specification Reference:** Spec v1.4 §10.7
+
+---
+
+### ADR-020: Cryptographic Commit/Reveal for Simultaneous Dual-Blind RPS
+
+- **Category:** Game Ruleset Specification & Fair Play
+- **Decision:** Rock Paper Scissors implements a dual-blind simultaneous commit/reveal pattern. In the `COMMIT` phase, each player submits `SHA-256(choice + ":" + nonce)`. The engine's public state masks choices. In the `REVEAL` phase, players submit raw choice and nonce; the engine verifies cryptographic consistency with the commitment. Tampered reveals result in immediate forfeit. Best-of-3 rounds determine match winner.
+- **Rationale:** Prevents front-running, network packet sniffing, and server-side cheating in simultaneous turns.
+- **Specification Reference:** Spec v1.4 §10.7
+
+---
+
+### ADR-021: Server-Authoritative Trivia Answer Masking & Speed Bonus
+
+- **Category:** Game Ruleset Specification & Anti-Cheat
+- **Decision:** Quick Trivia executes across 5 fixed rounds. The question pool is selected deterministically from server entropy. During the active `ANSWERING` phase, the engine's public state strictly omits correct answers and explanations. Players submit answers accompanied by server timestamps; scoring includes a speed bonus for rapid answers. The correct answer and round scores are revealed only during the `ROUND_RESULT` phase.
+- **Rationale:** Completely eliminates client-side DOM inspection and data-mining of correct answers from WebSocket state.
+- **Specification Reference:** Spec v1.4 §10.7
+
+---
+
 ## 2. Proposed Architectural Enhancements (Pending Staged Approval)
 
 _The following items are proposals for future phases. They are NOT active requirements for the MVP launch._

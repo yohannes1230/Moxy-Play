@@ -631,7 +631,7 @@ export function setupSocketIO(
     });
 
     // 8. Game Action Gateway (Pure game engines deferred to Stages 5 & 6)
-    socket.on('game:action', (rawEnvelope) => {
+    socket.on('game:action', async (rawEnvelope) => {
       if (isTokenExpired()) {
         handleExpiredSession();
         return;
@@ -651,7 +651,7 @@ export function setupSocketIO(
 
         const activeMatch = xoCoordinator.getMatch(parseResult.data.matchId);
         if (activeMatch) {
-          const actionResult = xoCoordinator.handleAction({
+          const actionResult = await xoCoordinator.handleAction({
             matchId: parseResult.data.matchId,
             actorUserId: user.userId,
             actionId: parseResult.data.actionId,

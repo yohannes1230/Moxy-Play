@@ -20,6 +20,7 @@
     "test:integration": "vitest run --dir test/integration",
     "test:db:verify": "node packages/shared/scripts/verify-postgres16.mjs",
     "simulate:xo": "tsx packages/game-engine/scripts/simulate-xo.ts",
+    "simulate:all": "tsx packages/game-engine/scripts/simulate-all.ts",
     "security:scan": "node scripts/secret-scan.mjs",
     "db:generate": "pnpm --filter \"@moxy-play/shared\" run db:generate",
     "db:migrate": "pnpm --filter \"@moxy-play/shared\" run db:migrate",
