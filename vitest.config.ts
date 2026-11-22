@@ -22,7 +22,9 @@ export default defineConfig({
       PORT: '3000',
       BOT_PORT: '3001',
       HOST: '0.0.0.0',
-      DATABASE_URL: 'postgresql://moxy:moxy_dev_password@localhost:5432/moxy_play_dev',
+      DATABASE_URL:
+        process.env.DATABASE_URL ||
+        'postgresql://moxy:moxy_dev_password@localhost:5433/moxy_play_dev',
       REDIS_URL: 'redis://:moxy_redis_dev_secret@localhost:6379',
       TELEGRAM_BOT_TOKEN: '123456789:ABCdefGHIjklMNOpqrsTUVwxyz',
       TELEGRAM_BOT_USERNAME: 'MOXYPLAYBot',

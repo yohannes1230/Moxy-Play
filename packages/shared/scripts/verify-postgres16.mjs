@@ -11,7 +11,7 @@ function sanitizeConnectionUrl(rawUrl) {
 }
 
 const dbUrl =
-  process.env.DATABASE_URL || 'postgresql://moxy:moxy_test_password@localhost:5433/moxy_play_test';
+  process.env.DATABASE_URL || 'postgresql://moxy:moxy_dev_password@localhost:5433/moxy_play_dev';
 
 console.log('Connecting to PostgreSQL 16 at:', sanitizeConnectionUrl(dbUrl));
 const sql = postgres(dbUrl, {
@@ -33,7 +33,8 @@ async function run() {
   await sql`DELETE FROM referral_tokens WHERE telegram_user_id IN (99990001, 99990002)`;
   await sql`DELETE FROM game_events WHERE match_id = ${testMatchId}`;
   await sql`DELETE FROM matches WHERE id = ${testMatchId}`;
-  await sql`DELETE FROM rooms WHERE id = ${testRoomId}`;
+  await sql`DELETE FROM room_players WHERE room_id IN (SELECT id FROM rooms WHERE game_id = ${testGameId}) OR user_id = ${testUserId}`;
+  await sql`DELETE FROM rooms WHERE game_id = ${testGameId} OR id = ${testRoomId}`;
   await sql`DELETE FROM games WHERE id = ${testGameId}`;
   await sql`DELETE FROM users WHERE id = ${testUserId}`;
 
@@ -476,7 +477,7 @@ async function run() {
     `;
     await sql`
       UPDATE rooms
-      SET status = 'READY', room_version = room_version + 1, updated_at = NOW()
+      SET status = 'READY', room_version = room_version + 1
       WHERE id = ${newRoomId};
     `;
     const roomState = await sql`SELECT status, room_version FROM rooms WHERE id = ${newRoomId}`;
@@ -490,7 +491,7 @@ async function run() {
       UPDATE room_players SET status = 'LEFT', left_at = NOW() WHERE room_id = ${newRoomId} AND user_id = ${player2Id};
     `;
     await sql`
-      UPDATE rooms SET status = 'WAITING', room_version = room_version + 1, updated_at = NOW() WHERE id = ${newRoomId};
+      UPDATE rooms SET status = 'WAITING', room_version = room_version + 1 WHERE id = ${newRoomId};
     `;
     const roomState2 = await sql`SELECT status, room_version FROM rooms WHERE id = ${newRoomId}`;
     if (roomState2[0].status !== 'WAITING' || roomState2[0].room_version !== 2) {
@@ -500,7 +501,7 @@ async function run() {
 
     // 4. Host cancels room -> status transitions to CANCELLED
     await sql`
-      UPDATE rooms SET status = 'CANCELLED', room_version = room_version + 1, updated_at = NOW() WHERE id = ${newRoomId};
+      UPDATE rooms SET status = 'CANCELLED', room_version = room_version + 1 WHERE id = ${newRoomId};
     `;
     const roomState3 = await sql`SELECT status, room_version FROM rooms WHERE id = ${newRoomId}`;
     if (roomState3[0].status !== 'CANCELLED' || roomState3[0].room_version !== 3) {
@@ -522,7 +523,8 @@ async function run() {
   await sql`DELETE FROM referral_tokens WHERE telegram_user_id IN (99990001, 99990002)`;
   await sql`DELETE FROM game_events WHERE match_id = ${testMatchId}`;
   await sql`DELETE FROM matches WHERE id = ${testMatchId}`;
-  await sql`DELETE FROM rooms WHERE id = ${testRoomId}`;
+  await sql`DELETE FROM room_players WHERE room_id IN (SELECT id FROM rooms WHERE game_id = ${testGameId}) OR user_id = ${testUserId}`;
+  await sql`DELETE FROM rooms WHERE game_id = ${testGameId} OR id = ${testRoomId}`;
   await sql`DELETE FROM games WHERE id = ${testGameId}`;
   await sql`DELETE FROM users WHERE id = ${testUserId}`;
   console.log('Teardown complete.');

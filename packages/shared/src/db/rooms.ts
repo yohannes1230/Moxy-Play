@@ -260,7 +260,7 @@ export class PostgresRoomRepository implements IRoomRepository {
 
         if (new Date(room.expires_at).getTime() <= Date.now()) {
           // Auto-expire
-          await sqlTx`UPDATE rooms SET status = 'EXPIRED', updated_at = NOW() WHERE id = ${params.roomId}`;
+          await sqlTx`UPDATE rooms SET status = 'EXPIRED' WHERE id = ${params.roomId}`;
           throw new Error('ROOM_EXPIRED: This room invitation has expired');
         }
 
@@ -309,8 +309,7 @@ export class PostgresRoomRepository implements IRoomRepository {
           UPDATE rooms
           SET 
             status = ${nextStatus},
-            room_version = room_version + 1,
-            updated_at = NOW()
+            room_version = room_version + 1
           WHERE id = ${params.roomId};
         `;
       });
@@ -360,7 +359,7 @@ export class PostgresRoomRepository implements IRoomRepository {
         if (room.host_user_id === params.userId && ['WAITING', 'READY'].includes(room.status)) {
           await sqlTx`
             UPDATE rooms
-            SET status = 'CANCELLED', room_version = room_version + 1, updated_at = NOW()
+            SET status = 'CANCELLED', room_version = room_version + 1
             WHERE id = ${params.roomId};
           `;
         } else {
@@ -375,7 +374,7 @@ export class PostgresRoomRepository implements IRoomRepository {
 
           await sqlTx`
             UPDATE rooms
-            SET status = ${nextStatus}, room_version = room_version + 1, updated_at = NOW()
+            SET status = ${nextStatus}, room_version = room_version + 1
             WHERE id = ${params.roomId};
           `;
         }
@@ -412,7 +411,7 @@ export class PostgresRoomRepository implements IRoomRepository {
 
       await this.client`
         UPDATE rooms
-        SET status = 'CANCELLED', room_version = room_version + 1, updated_at = NOW()
+        SET status = 'CANCELLED', room_version = room_version + 1
         WHERE id = ${params.roomId};
       `;
 

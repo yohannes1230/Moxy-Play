@@ -17,7 +17,9 @@ import { roomRoutes } from './routes/rooms.js';
 import { createAuthHooks } from './middleware/auth.js';
 import { setupSocketIO } from './socket/index.js';
 import { type IMatchmakingService, InMemoryMatchmakingService } from './services/matchmaking.js';
+import { RedisMatchmakingService } from './services/redisMatchmaking.js';
 import { type IPresenceService, InMemoryPresenceService } from './services/presence.js';
+import { RedisPresenceService } from './services/redisPresence.js';
 
 export interface BuildServerOptions {
   playerRepo?: IPlayerRepository;
@@ -50,9 +52,17 @@ export async function buildServer(options: BuildServerOptions = {}) {
       ? new PostgresRoomRepository(env.DATABASE_URL)
       : new InMemoryRoomRepository());
 
-  const matchmakingService = options.matchmakingService || new InMemoryMatchmakingService();
+  const matchmakingService =
+    options.matchmakingService ||
+    (env.REDIS_URL && env.NODE_ENV !== 'test'
+      ? new RedisMatchmakingService(env.REDIS_URL)
+      : new InMemoryMatchmakingService());
 
-  const presenceService = options.presenceService || new InMemoryPresenceService();
+  const presenceService =
+    options.presenceService ||
+    (env.REDIS_URL && env.NODE_ENV !== 'test'
+      ? new RedisPresenceService(env.REDIS_URL)
+      : new InMemoryPresenceService());
 
   app.decorate('playerRepo', playerRepo);
   app.decorate('roomRepo', roomRepo);

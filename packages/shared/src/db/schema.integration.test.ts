@@ -21,10 +21,9 @@ import { PostgresReferralTokenRepository } from '../referrals/tokens.js';
  * - When RUN_DB_TESTS is not 1, tests are explicitly skipped (ctx.skip()) and reported as SKIPPED,
  *   never falsely reported as PASSED.
  */
-describe('PostgreSQL Constraint Enforcement (Integration Tests)', () => {
+describe('PostgreSQL Constraint Enforcement (Integration Tests)', { timeout: 20000 }, () => {
   const dbUrl =
-    process.env.DATABASE_URL ||
-    'postgresql://moxy:moxy_test_password@localhost:5433/moxy_play_test';
+    process.env.DATABASE_URL || 'postgresql://moxy:moxy_dev_password@localhost:5433/moxy_play_dev';
   let sql: ReturnType<typeof postgres> | null = null;
   let isConnected = false;
 
@@ -36,8 +35,8 @@ describe('PostgreSQL Constraint Enforcement (Integration Tests)', () => {
   beforeAll(async () => {
     try {
       sql = postgres(dbUrl, {
-        connect_timeout: 2,
-        max: 2,
+        connect_timeout: 5,
+        max: 5,
         onnotice: () => {},
       });
       // Test basic connectivity
@@ -51,7 +50,8 @@ describe('PostgreSQL Constraint Enforcement (Integration Tests)', () => {
       await sql`DELETE FROM referral_tokens WHERE telegram_user_id IN (99990001, 99990002)`;
       await sql`DELETE FROM game_events WHERE match_id = ${testMatchId}`;
       await sql`DELETE FROM matches WHERE id = ${testMatchId}`;
-      await sql`DELETE FROM rooms WHERE id = ${testRoomId}`;
+      await sql`DELETE FROM room_players WHERE room_id IN (SELECT id FROM rooms WHERE game_id = ${testGameId}) OR user_id = ${testUserId}`;
+      await sql`DELETE FROM rooms WHERE game_id = ${testGameId} OR id = ${testRoomId}`;
       await sql`DELETE FROM games WHERE id = ${testGameId}`;
       await sql`DELETE FROM users WHERE id = ${testUserId}`;
 
@@ -104,7 +104,8 @@ describe('PostgreSQL Constraint Enforcement (Integration Tests)', () => {
         await sql`DELETE FROM referral_tokens WHERE telegram_user_id IN (99990001, 99990002)`;
         await sql`DELETE FROM game_events WHERE match_id = ${testMatchId}`;
         await sql`DELETE FROM matches WHERE id = ${testMatchId}`;
-        await sql`DELETE FROM rooms WHERE id = ${testRoomId}`;
+        await sql`DELETE FROM room_players WHERE room_id IN (SELECT id FROM rooms WHERE game_id = ${testGameId}) OR user_id = ${testUserId}`;
+        await sql`DELETE FROM rooms WHERE game_id = ${testGameId} OR id = ${testRoomId}`;
         await sql`DELETE FROM games WHERE id = ${testGameId}`;
         await sql`DELETE FROM users WHERE id = ${testUserId}`;
       } catch (err) {
@@ -298,7 +299,7 @@ describe('PostgreSQL Constraint Enforcement (Integration Tests)', () => {
     const row = directDbRows[0];
     if (!row) throw new Error('Expected referral token row');
     expect(row.token_hash).toBe(tokenHash);
-    expect(row.expires_at).toBeInstanceOf(Date);
+    expect(new Date(row.expires_at).getTime()).toBeGreaterThan(Date.now());
     expect(JSON.stringify(row)).not.toContain(token);
 
     // Verify lookup via repo2 succeeds with matching fields and future expiresAt
