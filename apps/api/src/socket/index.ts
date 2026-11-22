@@ -18,6 +18,8 @@ import {
 } from '@moxy-play/validation';
 import { type IMatchmakingService } from '../services/matchmaking.js';
 import { type IPresenceService, InMemoryPresenceService } from '../services/presence.js';
+import { xoCoordinator } from './xoCoordinator.js';
+import type { XOAction } from '@moxy-play/game-engine';
 
 export interface AuthenticatedSocketData {
   user?: {
@@ -647,11 +649,53 @@ export function setupSocketIO(
           return;
         }
 
+        const activeMatch = xoCoordinator.getMatch(parseResult.data.matchId);
+        if (activeMatch) {
+          const actionResult = xoCoordinator.handleAction({
+            matchId: parseResult.data.matchId,
+            actorUserId: user.userId,
+            actionId: parseResult.data.actionId,
+            expectedVersion: parseResult.data.expectedVersion,
+            action: parseResult.data.action as unknown as XOAction,
+          });
+
+          if (actionResult.success && actionResult.state) {
+            socket.emit('game:action_accepted', {
+              matchId: parseResult.data.matchId,
+              actionId: parseResult.data.actionId,
+              newVersion: actionResult.state.stateVersion,
+            });
+
+            io.to(`room:${parseResult.data.matchId}`).emit('game:state_updated', {
+              matchId: parseResult.data.matchId,
+              stateVersion: actionResult.state.stateVersion,
+              publicState: actionResult.publicState,
+            });
+
+            if (actionResult.state.status === 'COMPLETED') {
+              io.to(`room:${parseResult.data.matchId}`).emit('game:completed', {
+                matchId: parseResult.data.matchId,
+                result: actionResult.state.outcome,
+                finalState: actionResult.publicState,
+              });
+            }
+            return;
+          }
+
+          socket.emit('game:action_rejected', {
+            matchId: parseResult.data.matchId,
+            actionId: parseResult.data.actionId,
+            code: actionResult.errorCode || 'INVALID_ACTION',
+            message: actionResult.errorMessage || 'Invalid action',
+          });
+          return;
+        }
+
         socket.emit('game:action_rejected', {
           matchId: parseResult.data.matchId,
           actionId: parseResult.data.actionId,
-          code: 'STAGE_5_DEFERRED',
-          message: 'Pure game engine reducers are deferred to Stages 5 and 6.',
+          code: 'MATCH_NOT_FOUND',
+          message: `Active game match ${parseResult.data.matchId} was not found.`,
         });
       } catch (err) {
         socket.emit('game:action_rejected', {

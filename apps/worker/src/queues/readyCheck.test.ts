@@ -21,7 +21,7 @@ describe('BullMQ Ready-Check Queue & Worker Integration', () => {
 
   it('duly resolves an expired ready check in Redis via BullMQ worker', async () => {
     const queue = createReadyCheckQueue(redisUrl);
-    const matchId = 'bullmq-test-match-1';
+    const matchId = `bullmq-test-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const gameSlug = 'xo';
 
     // Seed pending session in Redis
@@ -43,8 +43,10 @@ describe('BullMQ Ready-Check Queue & Worker Integration', () => {
     let resolvedCancelled = false;
 
     const worker = createReadyCheckWorker(redisUrl, async (data, cancelled) => {
-      resolvedData = data;
-      resolvedCancelled = cancelled;
+      if (data.matchId === matchId) {
+        resolvedData = data;
+        resolvedCancelled = cancelled;
+      }
     });
 
     try {
@@ -58,7 +60,7 @@ describe('BullMQ Ready-Check Queue & Worker Integration', () => {
       }
 
       expect(resolvedData).not.toBeNull();
-      expect(resolvedData?.matchId).toBe(matchId);
+      expect((resolvedData as ReadyCheckJobData | null)?.matchId).toBe(matchId);
       expect(resolvedCancelled).toBe(true);
 
       // Verify Redis session status is now CANCELLED due to TIMEOUT

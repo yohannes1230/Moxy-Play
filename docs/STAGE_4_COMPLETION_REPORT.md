@@ -57,10 +57,10 @@ All mandatory Stage 4 deliverables outlined in `MOXY_PLAY_ANTIGRAVITY_SPEC.md` (
 
 ### 2.1 Live Container Verification Matrix
 
-| Service | Docker Container | Image | Port | Status | Verification Evidence |
-| :--- | :--- | :--- | :--- | :--- | :--- |
+| Service           | Docker Container     | Image                | Port             | Status       | Verification Evidence        |
+| :---------------- | :------------------- | :------------------- | :--------------- | :----------- | :--------------------------- |
 | **PostgreSQL 16** | `moxy_play_postgres` | `postgres:16-alpine` | `127.0.0.1:5433` | Up / Healthy | 9/9 constraint checks passed |
-| **Redis 7** | `moxy_play_redis` | `redis:7-alpine` | `127.0.0.1:6379` | Up / Healthy | 10/10 service checks passed |
+| **Redis 7**       | `moxy_play_redis`    | `redis:7-alpine`     | `127.0.0.1:6379` | Up / Healthy | 10/10 service checks passed  |
 
 ### 2.2 Redis Matchmaking Key Schema
 
@@ -80,33 +80,33 @@ All mandatory Stage 4 deliverables outlined in `MOXY_PLAY_ANTIGRAVITY_SPEC.md` (
 
 Full test suite executed with `RUN_DB_TESTS=1` against live PostgreSQL 16 and Redis 7:
 
-| Test File | Package / Workspace | Tests Passed | Tests Skipped | Tests Failed |
-| :--- | :--- | :---: | :---: | :---: |
-| `packages/shared/src/db/schema.integration.test.ts` | `@moxy-play/shared` | **9** | 0 | 0 |
-| `packages/shared/src/db/rooms.test.ts` | `@moxy-play/shared` | **13** | 0 | 0 |
-| `packages/shared/src/db/players.test.ts` | `@moxy-play/shared` | **9** | 0 | 0 |
-| `packages/shared/src/referrals/tokens.test.ts` | `@moxy-play/shared` | **5** | 0 | 0 |
-| `packages/shared/src/payment/index.test.ts` | `@moxy-play/shared` | **4** | 0 | 0 |
-| `packages/shared/src/db/schema.test.ts` | `@moxy-play/shared` | **5** | 0 | 0 |
-| `packages/shared/src/db/updated_at.test.ts` | `@moxy-play/shared` | **2** | 0 | 0 |
-| `packages/shared/src/db/utils.test.ts` | `@moxy-play/shared` | **5** | 0 | 0 |
-| `packages/validation/src/room.test.ts` | `@moxy-play/validation` | **14** | 0 | 0 |
-| `packages/validation/src/player.test.ts` | `@moxy-play/validation` | **14** | 0 | 0 |
-| `packages/validation/src/phone.test.ts` | `@moxy-play/validation` | **11** | 0 | 0 |
-| `packages/config/src/env.test.ts` | `@moxy-play/config` | **8** | 0 | 0 |
-| `apps/api/src/routes/rooms.test.ts` | `@moxy-play/api` | **11** | 0 | 0 |
-| `apps/api/src/routes/players.test.ts` | `@moxy-play/api` | **12** | 0 | 0 |
-| `apps/api/src/routes/auth.test.ts` | `@moxy-play/api` | **18** | 0 | 0 |
-| `apps/api/src/services/redisServices.integration.test.ts` | `@moxy-play/api` | **10** | 0 | 0 |
-| `apps/api/src/services/matchmaking.test.ts` | `@moxy-play/api` | **6** | 0 | 0 |
-| `apps/api/src/services/presence.test.ts` | `@moxy-play/api` | **4** | 0 | 0 |
-| `apps/api/src/socket/index.test.ts` | `@moxy-play/api` | **21** | 0 | 0 |
-| `apps/api/src/socket/multiplayer.test.ts` | `@moxy-play/api` | **3** | 0 | 0 |
-| `apps/bot/src/bot.test.ts` | `@moxy-play/bot` | **12** | 0 | 0 |
-| `apps/bot/src/startup.test.ts` | `@moxy-play/bot` | **2** | 0 | 0 |
-| `apps/worker/src/queues/readyCheck.test.ts` | `@moxy-play/worker` | **1** | 0 | 0 |
-| `apps/worker/src/queues/timers.test.ts` | `@moxy-play/worker` | **5** | 0 | 0 |
-| **TOTAL** | **24 Test Files** | **204 PASSED** | **0 SKIPPED** | **0 FAILED** |
+| Test File                                                 | Package / Workspace     |  Tests Passed  | Tests Skipped | Tests Failed |
+| :-------------------------------------------------------- | :---------------------- | :------------: | :-----------: | :----------: |
+| `packages/shared/src/db/schema.integration.test.ts`       | `@moxy-play/shared`     |     **9**      |       0       |      0       |
+| `packages/shared/src/db/rooms.test.ts`                    | `@moxy-play/shared`     |     **13**     |       0       |      0       |
+| `packages/shared/src/db/players.test.ts`                  | `@moxy-play/shared`     |     **9**      |       0       |      0       |
+| `packages/shared/src/referrals/tokens.test.ts`            | `@moxy-play/shared`     |     **5**      |       0       |      0       |
+| `packages/shared/src/payment/index.test.ts`               | `@moxy-play/shared`     |     **4**      |       0       |      0       |
+| `packages/shared/src/db/schema.test.ts`                   | `@moxy-play/shared`     |     **5**      |       0       |      0       |
+| `packages/shared/src/db/updated_at.test.ts`               | `@moxy-play/shared`     |     **2**      |       0       |      0       |
+| `packages/shared/src/db/utils.test.ts`                    | `@moxy-play/shared`     |     **5**      |       0       |      0       |
+| `packages/validation/src/room.test.ts`                    | `@moxy-play/validation` |     **14**     |       0       |      0       |
+| `packages/validation/src/player.test.ts`                  | `@moxy-play/validation` |     **14**     |       0       |      0       |
+| `packages/validation/src/phone.test.ts`                   | `@moxy-play/validation` |     **11**     |       0       |      0       |
+| `packages/config/src/env.test.ts`                         | `@moxy-play/config`     |     **8**      |       0       |      0       |
+| `apps/api/src/routes/rooms.test.ts`                       | `@moxy-play/api`        |     **11**     |       0       |      0       |
+| `apps/api/src/routes/players.test.ts`                     | `@moxy-play/api`        |     **12**     |       0       |      0       |
+| `apps/api/src/routes/auth.test.ts`                        | `@moxy-play/api`        |     **18**     |       0       |      0       |
+| `apps/api/src/services/redisServices.integration.test.ts` | `@moxy-play/api`        |     **10**     |       0       |      0       |
+| `apps/api/src/services/matchmaking.test.ts`               | `@moxy-play/api`        |     **6**      |       0       |      0       |
+| `apps/api/src/services/presence.test.ts`                  | `@moxy-play/api`        |     **4**      |       0       |      0       |
+| `apps/api/src/socket/index.test.ts`                       | `@moxy-play/api`        |     **21**     |       0       |      0       |
+| `apps/api/src/socket/multiplayer.test.ts`                 | `@moxy-play/api`        |     **3**      |       0       |      0       |
+| `apps/bot/src/bot.test.ts`                                | `@moxy-play/bot`        |     **12**     |       0       |      0       |
+| `apps/bot/src/startup.test.ts`                            | `@moxy-play/bot`        |     **2**      |       0       |      0       |
+| `apps/worker/src/queues/readyCheck.test.ts`               | `@moxy-play/worker`     |     **1**      |       0       |      0       |
+| `apps/worker/src/queues/timers.test.ts`                   | `@moxy-play/worker`     |     **5**      |       0       |      0       |
+| **TOTAL**                                                 | **24 Test Files**       | **204 PASSED** | **0 SKIPPED** | **0 FAILED** |
 
 ---
 
@@ -124,6 +124,7 @@ Full test suite executed with `RUN_DB_TESTS=1` against live PostgreSQL 16 and Re
 Under the owner directive authorizing progression once Stage 4 mandatory gates pass, Stage 4 is formally accepted.
 
 The working tree will now be committed to `feature/stage-4-multiplayer-foundation`, and local branch `feature/stage-5-xo-engine` will be created to implement Stage 5:
+
 - Pure deterministic XO (Tic-Tac-Toe) engine reducer.
 - Server-authoritative action validation envelope.
 - Cryptographic server entropy generation for starting player assignment.

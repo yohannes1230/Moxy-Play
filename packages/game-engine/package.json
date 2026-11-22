@@ -13,7 +13,8 @@
   },
   "scripts": {
     "build": "tsc",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "simulate": "tsx scripts/simulate-xo.ts"
   },
   "dependencies": {
     "@moxy-play/shared": "workspace:*"

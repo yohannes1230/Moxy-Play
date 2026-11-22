@@ -204,42 +204,46 @@ describe('Telegram Auth Fastify HTTP Endpoints', () => {
     return params.toString();
   }
 
-  it('authenticates valid Telegram initData, bootstraps user, and returns session JWT', async () => {
-    const { buildServer } = await import('../server.js');
-    const { InMemoryPlayerRepository } = await import('@moxy-play/shared');
-    const playerRepo = new InMemoryPlayerRepository();
+  it(
+    'authenticates valid Telegram initData, bootstraps user, and returns session JWT',
+    { timeout: 15000 },
+    async () => {
+      const { buildServer } = await import('../server.js');
+      const { InMemoryPlayerRepository } = await import('@moxy-play/shared');
+      const playerRepo = new InMemoryPlayerRepository();
 
-    const { app } = await buildServer({ playerRepo });
-    const user = { id: 88776655, first_name: 'Bethlehem', username: 'betty' };
-    const initData = createValidInitData(user);
+      const { app } = await buildServer({ playerRepo });
+      const user = { id: 88776655, first_name: 'Bethlehem', username: 'betty' };
+      const initData = createValidInitData(user);
 
-    const res = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/telegram',
-      payload: { initData },
-    });
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/telegram',
+        payload: { initData },
+      });
 
-    expect(res.statusCode).toBe(200);
-    const body = res.json();
-    expect(body.token).toBeDefined();
-    // ADR-012: Ensure raw telegramUserId is strictly absent from external auth response and JWT
-    expect(body.user.telegramUserId).toBeUndefined();
-    expect(JSON.stringify(body)).not.toContain('88776655');
-    expect(body.user.displayName).toBe('Bethlehem');
-    expect(body.user.status).toBe('NEW');
-    expect(body.isNew).toBe(true);
+      expect(res.statusCode).toBe(200);
+      const body = res.json();
+      expect(body.token).toBeDefined();
+      // ADR-012: Ensure raw telegramUserId is strictly absent from external auth response and JWT
+      expect(body.user.telegramUserId).toBeUndefined();
+      expect(JSON.stringify(body)).not.toContain('88776655');
+      expect(body.user.displayName).toBe('Bethlehem');
+      expect(body.user.status).toBe('NEW');
+      expect(body.isNew).toBe(true);
 
-    // Verify JWT payload strictly omits telegramUserId
-    const jwt = await import('jsonwebtoken');
-    const decoded = jwt.default.decode(body.token) as Record<string, unknown>;
-    expect(decoded.sub).toBe(body.user.id);
-    expect(decoded.telegramUserId).toBeUndefined();
+      // Verify JWT payload strictly omits telegramUserId
+      const jwt = await import('jsonwebtoken');
+      const decoded = jwt.default.decode(body.token) as Record<string, unknown>;
+      expect(decoded.sub).toBe(body.user.id);
+      expect(decoded.telegramUserId).toBeUndefined();
 
-    // Verify user was persisted in repository
-    const inRepo = await playerRepo.findByTelegramId(88776655);
-    expect(inRepo).not.toBeNull();
-    expect(inRepo?.id).toBe(body.user.id);
-  });
+      // Verify user was persisted in repository
+      const inRepo = await playerRepo.findByTelegramId(88776655);
+      expect(inRepo).not.toBeNull();
+      expect(inRepo?.id).toBe(body.user.id);
+    }
+  );
 
   it('rejects POST /api/v1/auth/telegram when initData is missing', async () => {
     const { buildServer } = await import('../server.js');

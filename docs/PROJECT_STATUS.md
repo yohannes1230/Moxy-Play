@@ -2,9 +2,9 @@
 
 **Document Reference:** `docs/PROJECT_STATUS.md`  
 **Current Date:** 22 November 2026  
-**Active Phase:** STAGE 4 — MULTIPLAYER FOUNDATION  
-**Phase Status:** Complete & Verified — Awaiting Stage 5 Authorization  
-**Current Branch:** `feature/stage-4-multiplayer-foundation`  
+**Active Phase:** STAGE 5 — CORE GAME ENGINES (XO ENGINE & SIMULATION HARNESS)  
+**Phase Status:** Complete & Verified — Awaiting Stage 6 Authorization (Multi-Game Reducers)  
+**Current Branch:** `feature/stage-5-xo-engine`  
 **Controlling Specification:** `MOXY_PLAY_ANTIGRAVITY_SPEC.md` (v1.4)
 
 ---
@@ -12,10 +12,11 @@
 ## 1. Project Health & Stage Summary
 
 ```
-[STAGE 0: AUDIT & DISCOVERY] ──────> [STAGE 1: SPEC CONSOLIDATION] ──────> [STAGE 2: MONOREPO FOUNDATION] ──────> [STAGE 3: AUTH & PLAYER BASELINE] ──────> [STAGE 4: MULTIPLAYER FOUNDATION] ──────> [STAGE 5: CORE GAME ENGINES]
-         ✅ APPROVED                              ✅ APPROVED                       ✅ FINAL HARDENING COMPLETE               ✅ STAGE 3 HARDENED & VERIFIED            ✅ STAGE 4 COMPLETE & VERIFIED                 ⏳ PENDING AUTHORIZATION
-    (Baseline Established)                   (Audit & Spec Certified)             (10 Workspaces, 0 Secrets)               (124/124 Tests, Dual Consent,            (Room Lifecycle, Matchmaking,                 (XO, Ludo, Chess Reducers,
-                                                                                                                           ADR-012 Decoupling)                      Presence & 5s Ready-Check)                    Action Validation)
+[STAGE 0: AUDIT & DISCOVERY] ──────> [STAGE 1: SPEC CONSOLIDATION] ──────> [STAGE 2: MONOREPO FOUNDATION] ──────> [STAGE 3: AUTH & PLAYER BASELINE] ──────> [STAGE 4: MULTIPLAYER FOUNDATION] ──────> [STAGE 5: XO ENGINE & SIMULATION] ──────> [STAGE 6: MULTI-GAME EXPANSION]
+         ✅ APPROVED                              ✅ APPROVED                       ✅ FINAL HARDENING COMPLETE               ✅ STAGE 3 HARDENED & VERIFIED            ✅ STAGE 4 HARDENED & VERIFIED                 ✅ STAGE 5 COMPLETE & VERIFIED                 ⏳ PENDING AUTHORIZATION
+    (Baseline Established)                   (Audit & Spec Certified)             (10 Workspaces, 0 Secrets)               (124/124 Tests, Dual Consent,            (Room Lifecycle, Matchmaking,                 (Deterministic Reducer,                       (Ludo, Chess, Connect 4,
+                                                                                                                           ADR-012 Decoupling)                      Presence & Redis 7 / PG16)                    100/100 Replay Verification,                   RPS, Trivia Engines)
+                                                                                                                                                                                                                  Real-Time Socket Coordination)
 ```
 
 | Metric / Attribute             | Value                                                                                                       |
@@ -25,15 +26,17 @@
 | **Telegram Bot Link**          | [https://t.me/MOXYPLAYBot](https://t.me/MOXYPLAYBot)                                                        |
 | **Official Repository**        | [https://github.com/yohannes1230/Moxy-Play](https://github.com/yohannes1230/Moxy-Play)                      |
 | **Controlling Specification**  | **v1.4** (`MOXY_PLAY_ANTIGRAVITY_SPEC.md`)                                                                  |
-| **Working Branch**             | `feature/stage-4-multiplayer-foundation`                                                                    |
+| **Working Branch**             | `feature/stage-5-xo-engine`                                                                                 |
 | **Clean Install Status**       | `pnpm install --frozen-lockfile` passed (Lockfile unchanged)                                                |
 | **Lint Status**                | `pnpm lint` passed with 0 errors / 0 warnings                                                               |
 | **Format Status**              | `pnpm format` passed (100% compliance with Prettier style)                                                  |
 | **Typecheck Status**           | 10/10 workspace projects passing strict `tsc --noEmit` (100%)                                               |
-| **Automated Tests**            | **184 passed \| 9 skipped \| 0 failed across 22 test suites** (100% test pass rate)                         |
+| **Automated Tests**            | **233 passed \| 0 skipped \| 0 failed across 27 test suites** (100% test pass rate)                         |
+| **Headless Simulation Pass**   | **150/150 automated matches simulated; 100% deterministic replay pass rate; 0 state drift**                 |
 | **Live Database Verification** | 9/9 engine constraints verified on PostgreSQL 16 (Foreign keys, triggers, referral & player/room lifecycle) |
+| **Live Redis Verification**    | 10/10 service checks verified on Redis 7 (FIFO queues, atomic pop, multi-socket presence, grace period)     |
 | **Monorepo Build**             | 10/10 workspace projects and applications successfully compiled (including Vite production web build)       |
-| **Secret Scanning Status**     | ZERO secrets detected across 137 working tree files and full Git commit history (6 commits)                 |
+| **Secret Scanning Status**     | ZERO secrets detected across full working tree and Git commit history                                       |
 | **Real-Money Gaming Status**   | **HARD-DISABLED** (`MVP_MONETIZATION_ENABLED = false`)                                                      |
 | **Repository Gitignore**       | Hardened and verified; `.env` strictly ignored; zero remote pushes                                          |
 
@@ -89,9 +92,43 @@
 
 ---
 
-## 3. Strict Scope & Security Invariants
+## 3. Completed Work in Stage 5 (XO Engine & Simulation Harness)
 
-- **Zero Game Reducers in Stage 4:** Pure game engines (XO, Ludo, Chess, Connect Four, RPS, Trivia) remain deferred to Stages 5 and 6.
+1. **Pure Deterministic XO Game Engine (`packages/game-engine/src/xo/index.ts`):**
+   - Implemented `XOEngine` adhering strictly to `GameDefinition<XOState, XOAction, XOPublicState>`.
+   - Pure functional state reducer: zero DB queries, zero Redis calls, zero network I/O, zero clock (`Date.now()`) calls inside the reducer.
+   - Deterministic 3x3 grid modeling with canonical symbols (`X` and `O`).
+   - Starting player randomized via explicit `ActionEnvelope.entropy` (cryptographically injected at server boundary).
+   - Strict action validation: rejects moves on non-empty cells, wrong-turn moves, out-of-bounds positions, moves after match completion, and actions from non-participating actors.
+   - Comprehensive win condition detection (3 horizontal rows, 3 vertical columns, 2 diagonals) and full-grid draw detection.
+   - Server-enforced 15-second turn timeouts (`TIMEOUT` action) awarding forfeit wins to the opponent.
+   - Monotonic `stateVersion` increment on every valid action transition.
+   - Pure unit test suite (`packages/game-engine/src/xo/xo.test.ts`): 26/26 tests passing covering initial state, turn order, invalid moves, horizontal/vertical/diagonal wins, draws, timeouts, and state masking.
+
+2. **Headless Bot-vs-Bot Simulation Harness (`packages/game-engine/src/xo/simulate.ts`):**
+   - Headless simulation engine running autonomous bot-vs-bot matches.
+   - Two bot AI heuristics: `random` (uniform legal move picker) and `smart` (immediate win detector and opponent block detector).
+   - Records full deterministic `ActionEnvelope[]` trace for every simulated match.
+   - **Deterministic Replay Verifier:** Replays the exact action envelope sequence from the initial state and asserts byte-for-byte state equality (`replayFinalState === finalState`) with zero state drift across 100% of matches.
+   - Vitest automated test (`packages/game-engine/src/xo/simulate.test.ts`): runs 100 bot-vs-bot matches, verifying 100/100 deterministic replays and zero state drift.
+   - Fast CLI runner (`pnpm simulate:xo`): simulates 150 automated matches in < 0.02s with summary breakdown of outcomes (Player X wins, Player O wins, Draws).
+
+3. **Real-Time Multiplayer Socket Coordination (`apps/api/src/socket/xoCoordinator.ts`):**
+   - Implemented `XOMatchCoordinator` managing in-memory active match lifecycle.
+   - Wires canonical `game:action` Socket.IO events directly to `XOEngine.reduce`.
+   - Injects server-authoritative timestamps (`envelope.timestamp = Date.now()`) and monotonic sequence counters.
+   - Emits canonical Socket.IO events to room participants:
+     - `game:state_updated`: Broadcasts masked public state and next turn information to all room players.
+     - `game:action_rejected`: Sends targeted error reason (`NOT_YOUR_TURN`, `INVALID_ACTION`, `CELL_ALREADY_OCCUPIED`) to offending socket.
+     - `game:match_ended`: Broadcasts final match outcome (`winnerUserId`, `isDraw`, `reason`).
+   - Real-time multiplayer integration tests (`apps/api/src/socket/xoMultiplayer.test.ts`): validates full live match coordination across 2 simulated player sockets over Socket.IO client/server.
+
+---
+
+## 4. Strict Scope & Security Invariants
+
+- **Remaining Game Engines Deferred:** Ludo, Chess, Connect Four, RPS, and Trivia engines remain strictly deferred to Stage 6.
 - **Monetization Invariant:** `MVP_MONETIZATION_ENABLED = false` remains active. All financial methods fast-fail.
 - **Git Restrictions:** Zero remote pushes (`git push` strictly forbidden).
 - **Decoupled Identity (ADR-012):** Internal `telegram_user_id` strictly omitted from session JWTs, auth responses, and room player representations.
+- **Deterministic Reducer Invariant:** Game logic functions remain 100% pure, side-effect-free, and re-playable.
