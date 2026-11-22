@@ -322,28 +322,47 @@ async function run() {
     console.error('  FAILED Test 7:', err);
   }
 
-  // Test 8: Player Account Bootstrap, Telegram ID Uniqueness (23505), and Onboarding Status Lifecycle
+  // Test 8: Player Account Bootstrap, Telegram ID Uniqueness (23505), Concurrent Bootstrap, and Lifecycle
   total++;
   try {
     console.log('\n[Test 8] Checking Player Account bootstrap, Telegram ID uniqueness, and status lifecycle...');
     const testTgId = 99990099;
+    const concurrentTgId = 99990100;
 
-    await sql`DELETE FROM user_consents WHERE user_id IN (SELECT id FROM users WHERE telegram_user_id = ${testTgId})`;
-    await sql`DELETE FROM users WHERE telegram_user_id = ${testTgId}`;
+    await sql`DELETE FROM user_consents WHERE user_id IN (SELECT id FROM users WHERE telegram_user_id IN (${testTgId}, ${concurrentTgId}))`;
+    await sql`DELETE FROM users WHERE telegram_user_id IN (${testTgId}, ${concurrentTgId})`;
 
-    // 1. Insert initial player with status NEW
+    // 1. Atomic bootstrap insert: status NEW and is_new = true
     const insertedUser = await sql`
       INSERT INTO users (telegram_user_id, display_name, status, locale)
       VALUES (${testTgId}, 'Postgres Test Player', 'NEW', 'en')
-      RETURNING id, status, telegram_user_id;
+      RETURNING id, status, telegram_user_id, (xmax = 0) AS is_new;
     `;
-    if (insertedUser.length !== 1 || insertedUser[0].status !== 'NEW') {
-      throw new Error('Expected player account to be created with status NEW');
+    if (insertedUser.length !== 1 || insertedUser[0].status !== 'NEW' || !insertedUser[0].is_new) {
+      throw new Error('Expected player account to be created with status NEW and is_new=true');
     }
     const playerId = insertedUser[0].id;
-    console.log('  PASSED: Player account created with status NEW');
+    console.log('  PASSED: Player account created with status NEW and is_new=true');
 
-    // 2. Duplicate telegram_user_id must fail uniqueness constraint (SQLSTATE 23505)
+    // 2. Re-bootstrap same player with atomic ON CONFLICT DO UPDATE: preserves display_name, returns is_new=false
+    const rebootstrap = await sql`
+      INSERT INTO users (telegram_user_id, display_name, telegram_username, status, last_seen_at)
+      VALUES (${testTgId}, 'Overwritten Name', 'updated_tg_name', 'NEW', NOW())
+      ON CONFLICT (telegram_user_id) DO UPDATE SET
+        telegram_username = COALESCE(EXCLUDED.telegram_username, users.telegram_username),
+        last_seen_at = NOW(),
+        updated_at = NOW()
+      RETURNING id, display_name, telegram_username, (xmax = 0) AS is_new;
+    `;
+    if (rebootstrap[0].display_name !== 'Postgres Test Player') {
+      throw new Error('Expected custom display_name to be preserved on subsequent bootstrap');
+    }
+    if (rebootstrap[0].is_new) {
+      throw new Error('Expected is_new to be false on conflict path');
+    }
+    console.log('  PASSED: Subsequent bootstrap preserved custom display_name and returned is_new=false');
+
+    // 3. Duplicate telegram_user_id direct INSERT must fail uniqueness constraint (SQLSTATE 23505)
     let caughtDupTg = false;
     try {
       await sql`
@@ -360,25 +379,57 @@ async function run() {
     }
     if (!caughtDupTg) throw new Error('Expected SQLSTATE 23505 for duplicate telegram_user_id');
 
-    // 3. Status transition: accept terms (ACTIVE) and log consent
-    await sql`
-      INSERT INTO user_consents (user_id, consent_type, policy_version)
-      VALUES (${playerId}, 'TERMS_OF_SERVICE', '1.4');
-    `;
-    await sql`UPDATE users SET status = 'ACTIVE' WHERE id = ${playerId}`;
+    // 4. Status transition: accept terms (ACTIVE) and log both terms and privacy consents
+    await sql.begin(async (sqlTx) => {
+      await sqlTx`
+        INSERT INTO user_consents (user_id, consent_type, policy_version)
+        VALUES 
+          (${playerId}, 'TERMS_OF_SERVICE', 'TERMS_DRAFT_2026_V1'),
+          (${playerId}, 'PRIVACY_POLICY', 'TERMS_DRAFT_2026_V1');
+      `;
+      await sqlTx`UPDATE users SET status = 'ACTIVE', updated_at = NOW() WHERE id = ${playerId}`;
+    });
+    const consentCount = await sql`SELECT count(*)::int AS count FROM user_consents WHERE user_id = ${playerId}`;
+    if (consentCount[0].count !== 2) {
+      throw new Error(`Expected 2 consent records, got ${consentCount[0].count}`);
+    }
     const activeCheck = await sql`SELECT status FROM users WHERE id = ${playerId}`;
     if (activeCheck[0].status !== 'ACTIVE') {
       throw new Error('Expected status to transition to ACTIVE');
     }
-    console.log('  PASSED: Status transitioned to ACTIVE with user_consent audit entry');
+    console.log('  PASSED: Status transitioned to ACTIVE with dual consent audit entries in single transaction');
 
-    // 4. Status transition: deletion request (DELETION_PENDING)
-    await sql`UPDATE users SET status = 'DELETION_PENDING' WHERE id = ${playerId}`;
-    const deletionCheck = await sql`SELECT status FROM users WHERE id = ${playerId}`;
-    if (deletionCheck[0].status !== 'DELETION_PENDING') {
-      throw new Error('Expected status to transition to DELETION_PENDING');
+    // 5. Status transition: deletion request (DELETION_PENDING with 30-day scheduled deadline)
+    await sql`
+      UPDATE users 
+      SET 
+        status = 'DELETION_PENDING',
+        deletion_requested_at = NOW(),
+        deletion_scheduled_at = NOW() + interval '30 days',
+        deletion_reason = 'Integration test reason'
+      WHERE id = ${playerId};
+    `;
+    const deletionCheck = await sql`SELECT status, deletion_scheduled_at FROM users WHERE id = ${playerId}`;
+    if (deletionCheck[0].status !== 'DELETION_PENDING' || !deletionCheck[0].deletion_scheduled_at) {
+      throw new Error('Expected status to transition to DELETION_PENDING with deletion_scheduled_at');
     }
-    console.log('  PASSED: Status transitioned to DELETION_PENDING');
+    console.log('  PASSED: Status transitioned to DELETION_PENDING with 30-day scheduled deadline');
+
+    // 6. Cancellation of deletion restores to ACTIVE
+    await sql`
+      UPDATE users 
+      SET 
+        status = 'ACTIVE',
+        deletion_requested_at = NULL,
+        deletion_scheduled_at = NULL,
+        deletion_reason = NULL
+      WHERE id = ${playerId} AND status = 'DELETION_PENDING';
+    `;
+    const restoredCheck = await sql`SELECT status, deletion_requested_at FROM users WHERE id = ${playerId}`;
+    if (restoredCheck[0].status !== 'ACTIVE' || restoredCheck[0].deletion_requested_at !== null) {
+      throw new Error('Expected cancellation to restore status to ACTIVE and clear deletion dates');
+    }
+    console.log('  PASSED: Deletion cancellation restored status to ACTIVE');
 
     await sql`DELETE FROM user_consents WHERE user_id = ${playerId}`;
     await sql`DELETE FROM users WHERE id = ${playerId}`;

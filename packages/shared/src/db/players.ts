@@ -2,12 +2,20 @@ import crypto from 'node:crypto';
 import postgres from 'postgres';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import { eq } from 'drizzle-orm';
-import { users, userConsents, userStats } from './schema.js';
-import type { UserStatus } from '../types/index.js';
+import { userStats } from './schema.js';
+import {
+  type UserStatus,
+  type PlayerProfileDto,
+  type PublicPlayerProfileDto,
+  type PlayerStatsAggregate,
+  ACTIVE_TERMS_POLICY_VERSION,
+} from '../types/index.js';
+
+export { ACTIVE_TERMS_POLICY_VERSION };
 
 export interface PlayerRecord {
   id: string; // UUID
-  telegramUserId: number;
+  telegramUserId: number; // Internal only - strictly excluded from external DTOs
   telegramUsername: string | null;
   displayName: string;
   avatarUrl: string | null;
@@ -16,23 +24,37 @@ export interface PlayerRecord {
   createdAt: Date;
   updatedAt: Date;
   lastSeenAt: Date;
+  deletionRequestedAt?: Date | null;
+  deletionScheduledAt?: Date | null;
+  deletionReason?: string | null;
 }
 
-export interface PlayerStatsAggregate {
-  gamesPlayed: number;
-  wins: number;
-  losses: number;
-  draws: number;
+export function toPlayerProfileDto(
+  player: PlayerRecord,
+  stats?: PlayerStatsAggregate
+): PlayerProfileDto {
+  return {
+    id: player.id,
+    telegramUsername: player.telegramUsername,
+    displayName: player.displayName,
+    avatarUrl: player.avatarUrl,
+    status: player.status,
+    locale: player.locale,
+    createdAt: player.createdAt,
+    lastSeenAt: player.lastSeenAt,
+    deletionRequestedAt: player.deletionRequestedAt ?? null,
+    deletionScheduledAt: player.deletionScheduledAt ?? null,
+    stats,
+  };
 }
 
-export interface PublicPlayerProfile {
-  id: string;
-  displayName: string;
-  telegramUsername: string | null;
-  avatarUrl: string | null;
-  status: UserStatus;
-  createdAt: Date;
-  stats: PlayerStatsAggregate;
+export interface AcceptTermsResult {
+  success: boolean;
+  player?: PlayerRecord;
+  error?: {
+    code: string;
+    message: string;
+  };
 }
 
 export interface IPlayerRepository {
@@ -50,10 +72,11 @@ export interface IPlayerRepository {
     id: string,
     data: { displayName?: string; locale?: string }
   ): Promise<PlayerRecord | null>;
-  acceptTerms(id: string, policyVersion?: string): Promise<PlayerRecord | null>;
+  acceptTerms(id: string, policyVersion?: string): Promise<AcceptTermsResult>;
   requestDeletion(id: string, reason?: string): Promise<PlayerRecord | null>;
+  cancelDeletion(id: string): Promise<PlayerRecord | null>;
   getPlayerStats(id: string): Promise<PlayerStatsAggregate>;
-  getPublicProfile(id: string): Promise<PublicPlayerProfile | null>;
+  getPublicProfile(id: string): Promise<PublicPlayerProfileDto | null>;
   close?(): Promise<void>;
 }
 
@@ -80,221 +103,201 @@ export class PostgresPlayerRepository implements IPlayerRepository {
     username?: string;
     photo_url?: string;
   }): Promise<{ player: PlayerRecord; isNew: boolean }> {
-    const displayName =
+    const defaultDisplayName =
       [telegramUser.first_name, telegramUser.last_name].filter(Boolean).join(' ').trim() ||
       `Player_${telegramUser.id}`;
 
-    const existingRows = await this.db
-      .select()
-      .from(users)
-      .where(eq(users.telegramUserId, telegramUser.id))
-      .limit(1);
+    // Concurrency-safe atomic upsert:
+    // 1. If user does not exist, insert with status 'NEW' and default display name.
+    // 2. If user exists, conflict on telegram_user_id updates telegramUsername, avatarUrl, lastSeenAt.
+    // 3. Existing custom displayName is explicitly PRESERVED on conflict.
+    // 4. (xmax = 0) evaluates to true if and only if newly inserted.
+    const rows = await this.client`
+      INSERT INTO users (
+        telegram_user_id,
+        display_name,
+        telegram_username,
+        avatar_url,
+        status,
+        last_seen_at
+      )
+      VALUES (
+        ${telegramUser.id},
+        ${defaultDisplayName},
+        ${telegramUser.username || null},
+        ${telegramUser.photo_url || null},
+        'NEW',
+        NOW()
+      )
+      ON CONFLICT (telegram_user_id) DO UPDATE SET
+        telegram_username = COALESCE(EXCLUDED.telegram_username, users.telegram_username),
+        avatar_url = COALESCE(EXCLUDED.avatar_url, users.avatar_url),
+        last_seen_at = NOW(),
+        updated_at = NOW()
+      RETURNING *, (xmax = 0) AS is_new;
+    `;
 
-    const now = new Date();
-
-    if (existingRows.length > 0 && existingRows[0]) {
-      const existing = existingRows[0];
-      const updatedRows = await this.db
-        .update(users)
-        .set({
-          lastSeenAt: now,
-          telegramUsername: telegramUser.username ?? existing.telegramUsername,
-          displayName: existing.displayName || displayName,
-          avatarUrl: telegramUser.photo_url ?? existing.avatarUrl,
-        })
-        .where(eq(users.id, existing.id))
-        .returning();
-
-      const updated = updatedRows[0] || existing;
-      return {
-        player: {
-          id: updated.id,
-          telegramUserId: updated.telegramUserId,
-          telegramUsername: updated.telegramUsername,
-          displayName: updated.displayName,
-          avatarUrl: updated.avatarUrl,
-          status: updated.status as UserStatus,
-          locale: updated.locale,
-          createdAt: updated.createdAt,
-          updatedAt: updated.updatedAt,
-          lastSeenAt: updated.lastSeenAt,
-        },
-        isNew: false,
-      };
-    }
-
-    // Insert new player with status NEW (pending terms acceptance)
-    const insertedRows = await this.db
-      .insert(users)
-      .values({
-        telegramUserId: telegramUser.id,
-        telegramUsername: telegramUser.username ?? null,
-        displayName,
-        avatarUrl: telegramUser.photo_url ?? null,
-        status: 'NEW',
-        locale: 'en',
-        lastSeenAt: now,
-      })
-      .onConflictDoUpdate({
-        target: users.telegramUserId,
-        set: {
-          lastSeenAt: now,
-          telegramUsername: telegramUser.username ?? null,
-        },
-      })
-      .returning();
-
-    const created = insertedRows[0];
-    if (!created) {
+    const row = rows[0];
+    if (!row) {
       throw new Error('Failed to bootstrap player account');
     }
 
     return {
-      player: {
-        id: created.id,
-        telegramUserId: created.telegramUserId,
-        telegramUsername: created.telegramUsername,
-        displayName: created.displayName,
-        avatarUrl: created.avatarUrl,
-        status: created.status as UserStatus,
-        locale: created.locale,
-        createdAt: created.createdAt,
-        updatedAt: created.updatedAt,
-        lastSeenAt: created.lastSeenAt,
-      },
-      isNew: true,
+      player: this.mapRow(row),
+      isNew: Boolean(row.is_new),
     };
   }
 
   public async findById(id: string): Promise<PlayerRecord | null> {
-    const rows = await this.db.select().from(users).where(eq(users.id, id)).limit(1);
+    const rows = await this.client`
+      SELECT * FROM users WHERE id = ${id} LIMIT 1;
+    `;
     if (rows.length === 0 || !rows[0]) return null;
-    const u = rows[0];
-    return {
-      id: u.id,
-      telegramUserId: u.telegramUserId,
-      telegramUsername: u.telegramUsername,
-      displayName: u.displayName,
-      avatarUrl: u.avatarUrl,
-      status: u.status as UserStatus,
-      locale: u.locale,
-      createdAt: u.createdAt,
-      updatedAt: u.updatedAt,
-      lastSeenAt: u.lastSeenAt,
-    };
+    return this.mapRow(rows[0]);
   }
 
   public async findByTelegramId(telegramUserId: number): Promise<PlayerRecord | null> {
-    const rows = await this.db
-      .select()
-      .from(users)
-      .where(eq(users.telegramUserId, telegramUserId))
-      .limit(1);
+    const rows = await this.client`
+      SELECT * FROM users WHERE telegram_user_id = ${telegramUserId} LIMIT 1;
+    `;
     if (rows.length === 0 || !rows[0]) return null;
-    const u = rows[0];
-    return {
-      id: u.id,
-      telegramUserId: u.telegramUserId,
-      telegramUsername: u.telegramUsername,
-      displayName: u.displayName,
-      avatarUrl: u.avatarUrl,
-      status: u.status as UserStatus,
-      locale: u.locale,
-      createdAt: u.createdAt,
-      updatedAt: u.updatedAt,
-      lastSeenAt: u.lastSeenAt,
-    };
+    return this.mapRow(rows[0]);
   }
 
   public async updateProfile(
     id: string,
     data: { displayName?: string; locale?: string }
   ): Promise<PlayerRecord | null> {
-    const toSet: Record<string, unknown> = {};
-    if (data.displayName !== undefined) toSet.displayName = data.displayName;
-    if (data.locale !== undefined) toSet.locale = data.locale;
-
-    if (Object.keys(toSet).length === 0) {
+    if (data.displayName === undefined && data.locale === undefined) {
       return this.findById(id);
     }
 
-    const rows = await this.db.update(users).set(toSet).where(eq(users.id, id)).returning();
+    const rows = await this.client`
+      UPDATE users
+      SET
+        display_name = COALESCE(${data.displayName ?? null}, display_name),
+        locale = COALESCE(${data.locale ?? null}, locale),
+        updated_at = NOW()
+      WHERE id = ${id}
+      RETURNING *;
+    `;
+
     if (rows.length === 0 || !rows[0]) return null;
-    const u = rows[0];
-    return {
-      id: u.id,
-      telegramUserId: u.telegramUserId,
-      telegramUsername: u.telegramUsername,
-      displayName: u.displayName,
-      avatarUrl: u.avatarUrl,
-      status: u.status as UserStatus,
-      locale: u.locale,
-      createdAt: u.createdAt,
-      updatedAt: u.updatedAt,
-      lastSeenAt: u.lastSeenAt,
-    };
+    return this.mapRow(rows[0]);
   }
 
-  public async acceptTerms(id: string, policyVersion = '1.0'): Promise<PlayerRecord | null> {
-    const current = await this.findById(id);
-    if (!current) return null;
-
-    if (['SUSPENDED', 'DELETION_PENDING', 'DELETED'].includes(current.status)) {
-      return current;
+  public async acceptTerms(
+    id: string,
+    policyVersion = ACTIVE_TERMS_POLICY_VERSION
+  ): Promise<AcceptTermsResult> {
+    // 1. Strict server-controlled policy version validation
+    if (policyVersion !== ACTIVE_TERMS_POLICY_VERSION) {
+      return {
+        success: false,
+        error: {
+          code: 'INVALID_POLICY_VERSION',
+          message: `Policy version must match active server policy ${ACTIVE_TERMS_POLICY_VERSION}`,
+        },
+      };
     }
 
-    await this.db.insert(userConsents).values({
-      userId: id,
-      consentType: 'TERMS_OF_SERVICE',
-      policyVersion,
+    const current = await this.findById(id);
+    if (!current) {
+      return {
+        success: false,
+        error: {
+          code: 'USER_NOT_FOUND',
+          message: 'Player account not found',
+        },
+      };
+    }
+
+    // 2. Reject activation for invalid states
+    if (['SUSPENDED', 'DELETION_PENDING', 'DELETED'].includes(current.status)) {
+      return {
+        success: false,
+        error: {
+          code: 'ACCOUNT_STATUS_INVALID',
+          message: `Cannot activate account while in ${current.status} status`,
+        },
+      };
+    }
+
+    // 3. Atomic transaction: log both terms & privacy consents and activate user
+    let updatedRow: Record<string, unknown> | undefined;
+    await this.client.begin(async (sqlTx) => {
+      await sqlTx`
+        INSERT INTO user_consents (user_id, consent_type, policy_version)
+        VALUES 
+          (${id}, 'TERMS_OF_SERVICE', ${ACTIVE_TERMS_POLICY_VERSION}),
+          (${id}, 'PRIVACY_POLICY', ${ACTIVE_TERMS_POLICY_VERSION});
+      `;
+
+      const rows = await sqlTx`
+        UPDATE users
+        SET status = 'ACTIVE', updated_at = NOW()
+        WHERE id = ${id}
+        RETURNING *;
+      `;
+      updatedRow = rows[0];
     });
 
-    const rows = await this.db
-      .update(users)
-      .set({ status: 'ACTIVE' })
-      .where(eq(users.id, id))
-      .returning();
+    if (!updatedRow) {
+      return {
+        success: false,
+        error: {
+          code: 'UPDATE_FAILED',
+          message: 'Failed to activate player account',
+        },
+      };
+    }
 
-    if (rows.length === 0 || !rows[0]) return null;
-    const u = rows[0];
     return {
-      id: u.id,
-      telegramUserId: u.telegramUserId,
-      telegramUsername: u.telegramUsername,
-      displayName: u.displayName,
-      avatarUrl: u.avatarUrl,
-      status: u.status as UserStatus,
-      locale: u.locale,
-      createdAt: u.createdAt,
-      updatedAt: u.updatedAt,
-      lastSeenAt: u.lastSeenAt,
+      success: true,
+      player: this.mapRow(updatedRow),
     };
   }
 
-  public async requestDeletion(id: string): Promise<PlayerRecord | null> {
+  public async requestDeletion(id: string, reason?: string): Promise<PlayerRecord | null> {
     const current = await this.findById(id);
     if (!current) return null;
 
-    const rows = await this.db
-      .update(users)
-      .set({ status: 'DELETION_PENDING' })
-      .where(eq(users.id, id))
-      .returning();
+    const scheduledDays = 30;
+
+    const rows = await this.client`
+      UPDATE users
+      SET
+        status = 'DELETION_PENDING',
+        deletion_requested_at = NOW(),
+        deletion_scheduled_at = NOW() + (${scheduledDays} * interval '1 day'),
+        deletion_reason = ${reason ?? null},
+        updated_at = NOW()
+      WHERE id = ${id}
+      RETURNING *;
+    `;
 
     if (rows.length === 0 || !rows[0]) return null;
-    const u = rows[0];
-    return {
-      id: u.id,
-      telegramUserId: u.telegramUserId,
-      telegramUsername: u.telegramUsername,
-      displayName: u.displayName,
-      avatarUrl: u.avatarUrl,
-      status: u.status as UserStatus,
-      locale: u.locale,
-      createdAt: u.createdAt,
-      updatedAt: u.updatedAt,
-      lastSeenAt: u.lastSeenAt,
-    };
+    return this.mapRow(rows[0]);
+  }
+
+  public async cancelDeletion(id: string): Promise<PlayerRecord | null> {
+    const current = await this.findById(id);
+    if (!current || current.status !== 'DELETION_PENDING') return null;
+
+    const rows = await this.client`
+      UPDATE users
+      SET
+        status = 'ACTIVE',
+        deletion_requested_at = NULL,
+        deletion_scheduled_at = NULL,
+        deletion_reason = NULL,
+        updated_at = NOW()
+      WHERE id = ${id} AND status = 'DELETION_PENDING'
+      RETURNING *;
+    `;
+
+    if (rows.length === 0 || !rows[0]) return null;
+    return this.mapRow(rows[0]);
   }
 
   public async getPlayerStats(id: string): Promise<PlayerStatsAggregate> {
@@ -314,7 +317,7 @@ export class PostgresPlayerRepository implements IPlayerRepository {
     );
   }
 
-  public async getPublicProfile(id: string): Promise<PublicPlayerProfile | null> {
+  public async getPublicProfile(id: string): Promise<PublicPlayerProfileDto | null> {
     const player = await this.findById(id);
     if (!player || player.status === 'DELETED') return null;
 
@@ -335,6 +338,28 @@ export class PostgresPlayerRepository implements IPlayerRepository {
     if (this.ownsClient) {
       await this.client.end({ timeout: 2 });
     }
+  }
+
+  private mapRow(row: Record<string, unknown>): PlayerRecord {
+    return {
+      id: String(row.id),
+      telegramUserId: Number(row.telegram_user_id),
+      telegramUsername: row.telegram_username ? String(row.telegram_username) : null,
+      displayName: String(row.display_name),
+      avatarUrl: row.avatar_url ? String(row.avatar_url) : null,
+      status: row.status as UserStatus,
+      locale: String(row.locale || 'en'),
+      createdAt: new Date(String(row.created_at)),
+      updatedAt: new Date(String(row.updated_at)),
+      lastSeenAt: new Date(String(row.last_seen_at)),
+      deletionRequestedAt: row.deletion_requested_at
+        ? new Date(String(row.deletion_requested_at))
+        : null,
+      deletionScheduledAt: row.deletion_scheduled_at
+        ? new Date(String(row.deletion_scheduled_at))
+        : null,
+      deletionReason: row.deletion_reason ? String(row.deletion_reason) : null,
+    };
   }
 }
 
@@ -359,6 +384,7 @@ export class InMemoryPlayerRepository implements IPlayerRepository {
 
     if (existingId && this.players.has(existingId)) {
       const existing = this.players.get(existingId)!;
+      // Preserve existing user-selected display name; update username, avatar, lastSeenAt
       const updated: PlayerRecord = {
         ...existing,
         lastSeenAt: now,
@@ -386,6 +412,9 @@ export class InMemoryPlayerRepository implements IPlayerRepository {
       createdAt: now,
       updatedAt: now,
       lastSeenAt: now,
+      deletionRequestedAt: null,
+      deletionScheduledAt: null,
+      deletionReason: null,
     };
 
     this.players.set(newId, newPlayer);
@@ -420,31 +449,81 @@ export class InMemoryPlayerRepository implements IPlayerRepository {
     return updated;
   }
 
-  public async acceptTerms(id: string, policyVersion = '1.0'): Promise<PlayerRecord | null> {
-    const current = this.players.get(id);
-    if (!current) return null;
-
-    if (['SUSPENDED', 'DELETION_PENDING', 'DELETED'].includes(current.status)) {
-      return current;
+  public async acceptTerms(
+    id: string,
+    policyVersion = ACTIVE_TERMS_POLICY_VERSION
+  ): Promise<AcceptTermsResult> {
+    if (policyVersion !== ACTIVE_TERMS_POLICY_VERSION) {
+      return {
+        success: false,
+        error: {
+          code: 'INVALID_POLICY_VERSION',
+          message: `Policy version must match active server policy ${ACTIVE_TERMS_POLICY_VERSION}`,
+        },
+      };
     }
 
-    this.consents.push({ userId: id, consentType: 'TERMS_OF_SERVICE', policyVersion });
+    const current = this.players.get(id);
+    if (!current) {
+      return {
+        success: false,
+        error: { code: 'USER_NOT_FOUND', message: 'Player account not found' },
+      };
+    }
+
+    if (['SUSPENDED', 'DELETION_PENDING', 'DELETED'].includes(current.status)) {
+      return {
+        success: false,
+        error: {
+          code: 'ACCOUNT_STATUS_INVALID',
+          message: `Cannot activate account while in ${current.status} status`,
+        },
+      };
+    }
+
+    this.consents.push(
+      { userId: id, consentType: 'TERMS_OF_SERVICE', policyVersion },
+      { userId: id, consentType: 'PRIVACY_POLICY', policyVersion }
+    );
+
     const updated: PlayerRecord = {
       ...current,
       status: 'ACTIVE',
       updatedAt: new Date(),
     };
     this.players.set(id, updated);
-    return updated;
+    return { success: true, player: updated };
   }
 
-  public async requestDeletion(id: string): Promise<PlayerRecord | null> {
+  public async requestDeletion(id: string, reason?: string): Promise<PlayerRecord | null> {
     const current = this.players.get(id);
     if (!current) return null;
+
+    const now = new Date();
+    const scheduled = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
 
     const updated: PlayerRecord = {
       ...current,
       status: 'DELETION_PENDING',
+      deletionRequestedAt: now,
+      deletionScheduledAt: scheduled,
+      deletionReason: reason ?? null,
+      updatedAt: now,
+    };
+    this.players.set(id, updated);
+    return updated;
+  }
+
+  public async cancelDeletion(id: string): Promise<PlayerRecord | null> {
+    const current = this.players.get(id);
+    if (!current || current.status !== 'DELETION_PENDING') return null;
+
+    const updated: PlayerRecord = {
+      ...current,
+      status: 'ACTIVE',
+      deletionRequestedAt: null,
+      deletionScheduledAt: null,
+      deletionReason: null,
       updatedAt: new Date(),
     };
     this.players.set(id, updated);
@@ -455,7 +534,7 @@ export class InMemoryPlayerRepository implements IPlayerRepository {
     return { gamesPlayed: 0, wins: 0, losses: 0, draws: 0 };
   }
 
-  public async getPublicProfile(id: string): Promise<PublicPlayerProfile | null> {
+  public async getPublicProfile(id: string): Promise<PublicPlayerProfileDto | null> {
     const player = this.players.get(id);
     if (!player || player.status === 'DELETED') return null;
 
@@ -469,6 +548,10 @@ export class InMemoryPlayerRepository implements IPlayerRepository {
       createdAt: player.createdAt,
       stats,
     };
+  }
+
+  public getConsents(): Array<{ userId: string; consentType: string; policyVersion: string }> {
+    return [...this.consents];
   }
 
   public clear(): void {

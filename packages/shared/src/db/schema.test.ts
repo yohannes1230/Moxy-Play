@@ -90,7 +90,7 @@ describe('PostgreSQL Drizzle Schema Definition & AST Verification (Unit Tests)',
     expect(ledgerCols.amountMinor.getSQLType()).toBe('bigint');
   });
 
-  it('verifies user status enum values comply with §11.1', () => {
+  it('verifies user status enum values and deletion tracking columns comply with §11.1', () => {
     const userCols = getTableColumns(users);
     expect(userCols.status.enumValues).toEqual([
       'NEW',
@@ -100,5 +100,8 @@ describe('PostgreSQL Drizzle Schema Definition & AST Verification (Unit Tests)',
       'DELETION_PENDING',
       'DELETED',
     ]);
+    expect(userCols.deletionRequestedAt).toBeDefined();
+    expect(userCols.deletionScheduledAt).toBeDefined();
+    expect(userCols.deletionReason).toBeDefined();
   });
 });

@@ -9,10 +9,50 @@ export type RoomPlayerStatus = 'JOINED' | 'READY' | 'PLAYING' | 'LEFT' | 'DISCON
 export type MatchStatus = 'IN_PROGRESS' | 'COMPLETED' | 'ABANDONED' | 'DISPUTED';
 export type ActorType = 'PLAYER' | 'SYSTEM';
 
+export const ACTIVE_TERMS_POLICY_VERSION = 'TERMS_DRAFT_2026_V1';
+
+export interface PlayerStatsAggregate {
+  gamesPlayed: number;
+  wins: number;
+  losses: number;
+  draws: number;
+}
+
+export interface PlayerProfileDto {
+  id: string; // UUID
+  telegramUsername: string | null;
+  displayName: string;
+  avatarUrl: string | null;
+  status: UserStatus;
+  locale: string;
+  createdAt: Date;
+  lastSeenAt: Date;
+  deletionRequestedAt?: Date | null;
+  deletionScheduledAt?: Date | null;
+  stats?: PlayerStatsAggregate;
+}
+
+export interface PublicPlayerProfileDto {
+  id: string; // UUID
+  displayName: string;
+  telegramUsername: string | null;
+  avatarUrl: string | null;
+  status: UserStatus;
+  createdAt: Date;
+  stats: PlayerStatsAggregate;
+}
+
+export interface AuthResponseDto {
+  token: string;
+  user: PlayerProfileDto;
+  isNew: boolean;
+  isDevMock?: boolean;
+}
+
 export interface PlayerRef {
   readonly id: string;
-  readonly telegramUserId: number;
   readonly displayName: string;
+  readonly telegramUsername?: string | null;
   readonly avatarUrl?: string | null;
   readonly seat: number;
 }

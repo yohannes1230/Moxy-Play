@@ -65,8 +65,8 @@ export async function buildServer(options: BuildServerOptions = {}) {
   await app.register(playerRoutes, { prefix: '/api/v1/players' });
   await app.register(lobbyRoutes, { prefix: '/api/v1/lobby' });
 
-  // Attach Socket.IO with hardened CORS origin
-  const io = setupSocketIO(app.server, env.CORS_ORIGIN);
+  // Attach Socket.IO with hardened CORS origin and server-authoritative playerRepo
+  const io = setupSocketIO(app.server, env.CORS_ORIGIN, playerRepo);
 
   return { app, io };
 }

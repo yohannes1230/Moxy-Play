@@ -4,7 +4,11 @@ import jwt from 'jsonwebtoken';
 import { z } from 'zod';
 import { loadEnv } from '@moxy-play/config';
 import { devMockAuthQuerySchema } from '@moxy-play/validation';
-import { type IPlayerRepository, InMemoryPlayerRepository } from '@moxy-play/shared';
+import {
+  type IPlayerRepository,
+  InMemoryPlayerRepository,
+  toPlayerProfileDto,
+} from '@moxy-play/shared';
 
 export const telegramUserSchema = z.object({
   id: z.number().int().positive({ message: 'User ID must be a positive integer' }),
@@ -164,7 +168,6 @@ export const authRoutes: FastifyPluginAsync<{ playerRepo?: IPlayerRepository }> 
     const token = jwt.sign(
       {
         sub: player.id,
-        telegramUserId: player.telegramUserId,
         username: player.telegramUsername,
         displayName: player.displayName,
         status: player.status,
@@ -180,7 +183,7 @@ export const authRoutes: FastifyPluginAsync<{ playerRepo?: IPlayerRepository }> 
 
     return reply.status(200).send({
       token,
-      user: player,
+      user: toPlayerProfileDto(player),
       isNew,
     });
   });
@@ -214,7 +217,6 @@ export const authRoutes: FastifyPluginAsync<{ playerRepo?: IPlayerRepository }> 
     const token = jwt.sign(
       {
         sub: player.id,
-        telegramUserId: player.telegramUserId,
         username: player.telegramUsername,
         displayName: player.displayName,
         status: player.status,
@@ -231,7 +233,7 @@ export const authRoutes: FastifyPluginAsync<{ playerRepo?: IPlayerRepository }> 
 
     return reply.status(200).send({
       token,
-      user: player,
+      user: toPlayerProfileDto(player),
       isNew,
       isDevMock: true,
     });

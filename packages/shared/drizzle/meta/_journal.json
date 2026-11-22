@@ -29,6 +29,13 @@
       "when": 1795338463299,
       "tag": "0003_colossal_black_cat",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1795342087481,
+      "tag": "0004_glorious_groot",
+      "breakpoints": true
     }
   ]
 }

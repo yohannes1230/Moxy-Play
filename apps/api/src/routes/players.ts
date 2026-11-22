@@ -3,7 +3,9 @@ import {
   updateProfileSchema,
   acceptTermsSchema,
   requestDeletionSchema,
+  cancelDeletionSchema,
 } from '@moxy-play/validation';
+import { toPlayerProfileDto, ACTIVE_TERMS_POLICY_VERSION } from '@moxy-play/shared';
 
 export const playerRoutes: FastifyPluginAsync = async (fastify) => {
   // GET /api/v1/players/me (Protected: Requires Authenticated Session)
@@ -11,18 +13,7 @@ export const playerRoutes: FastifyPluginAsync = async (fastify) => {
     const player = request.player!;
     const stats = await fastify.playerRepo.getPlayerStats(player.id);
 
-    return reply.status(200).send({
-      id: player.id,
-      telegramUserId: player.telegramUserId,
-      telegramUsername: player.telegramUsername,
-      displayName: player.displayName,
-      avatarUrl: player.avatarUrl,
-      status: player.status,
-      locale: player.locale,
-      createdAt: player.createdAt,
-      lastSeenAt: player.lastSeenAt,
-      stats,
-    });
+    return reply.status(200).send(toPlayerProfileDto(player, stats));
   });
 
   // PATCH /api/v1/players/me (Protected: Update Profile Settings)
@@ -50,18 +41,7 @@ export const playerRoutes: FastifyPluginAsync = async (fastify) => {
 
     const stats = await fastify.playerRepo.getPlayerStats(updated.id);
 
-    return reply.status(200).send({
-      id: updated.id,
-      telegramUserId: updated.telegramUserId,
-      telegramUsername: updated.telegramUsername,
-      displayName: updated.displayName,
-      avatarUrl: updated.avatarUrl,
-      status: updated.status,
-      locale: updated.locale,
-      createdAt: updated.createdAt,
-      lastSeenAt: updated.lastSeenAt,
-      stats,
-    });
+    return reply.status(200).send(toPlayerProfileDto(updated, stats));
   });
 
   // POST /api/v1/players/me/accept-terms (Protected: Onboarding Terms Acceptance)
@@ -74,28 +54,29 @@ export const playerRoutes: FastifyPluginAsync = async (fastify) => {
         return reply.status(400).send({
           error: {
             code: 'VALIDATION_ERROR',
-            message: parseResult.error.issues.map((i) => i.message).join(', '),
+            message: parseResult.error.issues.map((i: { message: string }) => i.message).join(', '),
           },
         });
       }
 
-      const updated = await fastify.playerRepo.acceptTerms(
+      const result = await fastify.playerRepo.acceptTerms(
         request.player!.id,
         parseResult.data.policyVersion
       );
 
-      if (!updated) {
-        return reply.status(404).send({
+      if (!result.success) {
+        const statusCode = result.error?.code === 'ACCOUNT_STATUS_INVALID' ? 403 : 400;
+        return reply.status(statusCode).send({
           error: {
-            code: 'USER_NOT_FOUND',
-            message: 'Player account not found',
+            code: result.error?.code || 'TERMS_ACCEPTANCE_FAILED',
+            message: result.error?.message || 'Failed to accept terms',
           },
         });
       }
 
       return reply.status(200).send({
         success: true,
-        status: updated.status,
+        status: result.player!.status,
         message: 'Terms of service accepted; account activated',
       });
     }
@@ -111,7 +92,7 @@ export const playerRoutes: FastifyPluginAsync = async (fastify) => {
         return reply.status(400).send({
           error: {
             code: 'VALIDATION_ERROR',
-            message: parseResult.error.issues.map((i) => i.message).join(', '),
+            message: parseResult.error.issues.map((i: { message: string }) => i.message).join(', '),
           },
         });
       }
@@ -134,6 +115,44 @@ export const playerRoutes: FastifyPluginAsync = async (fastify) => {
         success: true,
         status: updated.status,
         message: 'Account deletion requested. 30-day grace period is in effect.',
+        scheduledAt: updated.deletionScheduledAt,
+      });
+    }
+  );
+
+  // POST /api/v1/players/me/cancel-deletion (Protected: Cancel Pending Deletion)
+  fastify.post(
+    '/me/cancel-deletion',
+    { preHandler: [fastify.authenticate] },
+    async (request, reply) => {
+      const parseResult = cancelDeletionSchema.safeParse(request.body);
+      if (!parseResult.success) {
+        return reply.status(400).send({
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: parseResult.error.issues.map((i: { message: string }) => i.message).join(', '),
+          },
+        });
+      }
+
+      const restored = await fastify.playerRepo.cancelDeletion(request.player!.id);
+
+      if (!restored) {
+        return reply.status(400).send({
+          error: {
+            code: 'CANCELLATION_FAILED',
+            message: 'Account is not in DELETION_PENDING status or cannot be restored',
+          },
+        });
+      }
+
+      const stats = await fastify.playerRepo.getPlayerStats(restored.id);
+
+      return reply.status(200).send({
+        success: true,
+        status: restored.status,
+        message: 'Account deletion cancelled; account restored to active',
+        user: toPlayerProfileDto(restored, stats),
       });
     }
   );
@@ -233,15 +252,7 @@ export const lobbyRoutes: FastifyPluginAsync = async (fastify) => {
     ];
 
     return reply.status(200).send({
-      player: {
-        id: player.id,
-        displayName: player.displayName,
-        telegramUsername: player.telegramUsername,
-        avatarUrl: player.avatarUrl,
-        status: player.status,
-        locale: player.locale,
-        stats,
-      },
+      player: toPlayerProfileDto(player, stats),
       catalogue,
       onboarding: {
         isComplete: player.status === 'ACTIVE',
@@ -251,7 +262,7 @@ export const lobbyRoutes: FastifyPluginAsync = async (fastify) => {
             : player.status === 'SUSPENDED'
               ? 'ACCOUNT_SUSPENDED'
               : 'NONE',
-        termsVersion: '1.4',
+        termsVersion: ACTIVE_TERMS_POLICY_VERSION,
         termsNoticePlaceholder:
           'DRAFT TERMS PLACEHOLDER: By proceeding to play free games on Moxy Play, you agree to our fair play guidelines and community rules. (Pending owner legal finalization).',
       },

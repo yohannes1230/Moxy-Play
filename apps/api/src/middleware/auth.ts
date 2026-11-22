@@ -4,7 +4,6 @@ import { loadEnv } from '@moxy-play/config';
 
 interface DecodedSessionToken {
   sub: string;
-  telegramUserId?: number;
   username?: string;
   displayName: string;
   status: string;

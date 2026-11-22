@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { updateProfileSchema, acceptTermsSchema, requestDeletionSchema } from './player.js';
+import {
+  updateProfileSchema,
+  acceptTermsSchema,
+  requestDeletionSchema,
+  cancelDeletionSchema,
+  ACTIVE_TERMS_POLICY_VERSION,
+} from './player.js';
 
 describe('Player Baseline Validation Schemas', () => {
   describe('updateProfileSchema', () => {
@@ -56,26 +62,35 @@ describe('Player Baseline Validation Schemas', () => {
   });
 
   describe('acceptTermsSchema', () => {
-    it('accepts valid terms acceptance payload', () => {
+    it('accepts valid terms acceptance payload matching server active policy version', () => {
       const result = acceptTermsSchema.safeParse({
         acceptedTerms: true,
-        policyVersion: '1.4',
+        acceptedPrivacy: true,
+        policyVersion: ACTIVE_TERMS_POLICY_VERSION,
       });
       expect(result.success).toBe(true);
       if (result.success) {
         expect(result.data.acceptedTerms).toBe(true);
-        expect(result.data.policyVersion).toBe('1.4');
+        expect(result.data.policyVersion).toBe(ACTIVE_TERMS_POLICY_VERSION);
       }
     });
 
-    it('defaults policyVersion to 1.0 when omitted', () => {
+    it('defaults policyVersion to ACTIVE_TERMS_POLICY_VERSION when omitted', () => {
       const result = acceptTermsSchema.safeParse({
         acceptedTerms: true,
       });
       expect(result.success).toBe(true);
       if (result.success) {
-        expect(result.data.policyVersion).toBe('1.0');
+        expect(result.data.policyVersion).toBe(ACTIVE_TERMS_POLICY_VERSION);
       }
+    });
+
+    it('rejects arbitrary client-supplied policy version', () => {
+      const result = acceptTermsSchema.safeParse({
+        acceptedTerms: true,
+        policyVersion: '1.4',
+      });
+      expect(result.success).toBe(false);
     });
 
     it('rejects acceptedTerms: false', () => {
@@ -98,6 +113,22 @@ describe('Player Baseline Validation Schemas', () => {
     it('rejects incorrect deletion confirmation string', () => {
       const result = requestDeletionSchema.safeParse({
         confirmation: 'yes',
+      });
+      expect(result.success).toBe(false);
+    });
+  });
+
+  describe('cancelDeletionSchema', () => {
+    it('accepts correct cancellation confirmation', () => {
+      const result = cancelDeletionSchema.safeParse({
+        confirmation: 'CANCEL_DELETION',
+      });
+      expect(result.success).toBe(true);
+    });
+
+    it('rejects incorrect cancellation confirmation', () => {
+      const result = cancelDeletionSchema.safeParse({
+        confirmation: 'no',
       });
       expect(result.success).toBe(false);
     });

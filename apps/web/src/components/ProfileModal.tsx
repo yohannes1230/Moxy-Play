@@ -108,19 +108,27 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
           <div className="grid grid-cols-4 gap-2">
             <div className="bg-slate-950 p-2.5 rounded-xl border border-slate-800 text-center">
               <span className="block text-xs text-slate-500">Played</span>
-              <span className="font-bold text-base text-white">{profile.stats.gamesPlayed}</span>
+              <span className="font-bold text-base text-white">
+                {profile.stats?.gamesPlayed ?? 0}
+              </span>
             </div>
             <div className="bg-slate-950 p-2.5 rounded-xl border border-slate-800 text-center">
               <span className="block text-xs text-emerald-500">Wins</span>
-              <span className="font-bold text-base text-emerald-400">{profile.stats.wins}</span>
+              <span className="font-bold text-base text-emerald-400">
+                {profile.stats?.wins ?? 0}
+              </span>
             </div>
             <div className="bg-slate-950 p-2.5 rounded-xl border border-slate-800 text-center">
               <span className="block text-xs text-rose-500">Losses</span>
-              <span className="font-bold text-base text-rose-400">{profile.stats.losses}</span>
+              <span className="font-bold text-base text-rose-400">
+                {profile.stats?.losses ?? 0}
+              </span>
             </div>
             <div className="bg-slate-950 p-2.5 rounded-xl border border-slate-800 text-center">
               <span className="block text-xs text-amber-500">Draws</span>
-              <span className="font-bold text-base text-amber-400">{profile.stats.draws}</span>
+              <span className="font-bold text-base text-amber-400">
+                {profile.stats?.draws ?? 0}
+              </span>
             </div>
           </div>
         </div>

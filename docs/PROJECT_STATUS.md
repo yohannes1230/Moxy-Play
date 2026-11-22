@@ -30,10 +30,10 @@
 | **Lint Status**                | `pnpm lint` passed with 0 errors / 0 warnings                                                               |
 | **Format Status**              | `pnpm format` passed (100% compliance with Prettier style)                                                  |
 | **Typecheck Status**           | 10/10 workspace projects passing strict `tsc --noEmit` (100%)                                               |
-| **Automated Tests**            | **124 passed \| 8 skipped \| 0 failed across 16 test suites** (100% test pass rate)                         |
+| **Automated Tests**            | **133 passed \| 8 skipped \| 0 failed across 16 test suites** (100% test pass rate)                         |
 | **Live Database Verification** | 8/8 engine constraints verified on PostgreSQL 16.15 (Foreign keys, triggers, referral & player persistence) |
 | **Monorepo Build**             | 10/10 workspace projects and applications successfully compiled (including Vite production web build)       |
-| **Secret Scanning Status**     | ZERO secrets detected across 119 working tree files and full Git commit history (4 commits)                 |
+| **Secret Scanning Status**     | ZERO secrets detected across 122 working tree files and full Git commit history (5 commits)                 |
 | **Real-Money Gaming Status**   | **HARD-DISABLED** (`MVP_MONETIZATION_ENABLED = false`)                                                      |
 | **Repository Gitignore**       | Hardened and verified; `.env` strictly ignored; zero remote pushes                                          |
 

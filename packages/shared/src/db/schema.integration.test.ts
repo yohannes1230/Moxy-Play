@@ -355,19 +355,21 @@ describe('PostgreSQL Constraint Enforcement (Integration Tests)', () => {
     await sql2.end({ timeout: 1 });
   });
 
-  it('Constraint 8: Player account bootstrap, Telegram ID uniqueness (23505), and onboarding lifecycle', async (ctx) => {
+  it('Constraint 8: Player account bootstrap, Telegram ID uniqueness (23505), concurrent logins, and onboarding lifecycle', async (ctx) => {
     if (!isConnected || !sql) {
       ctx.skip();
       return;
     }
 
     const { PostgresPlayerRepository } = await import('../db/players.js');
+    const { ACTIVE_TERMS_POLICY_VERSION } = await import('../types/index.js');
     const playerRepo = new PostgresPlayerRepository(sql);
     const testTgId = 99990099;
+    const concurrentTgId = 99990100;
 
-    // Clean up test player if leftover
-    await sql`DELETE FROM user_consents WHERE user_id IN (SELECT id FROM users WHERE telegram_user_id = ${testTgId})`;
-    await sql`DELETE FROM users WHERE telegram_user_id = ${testTgId}`;
+    // Clean up test players if leftover
+    await sql`DELETE FROM user_consents WHERE user_id IN (SELECT id FROM users WHERE telegram_user_id IN (${testTgId}, ${concurrentTgId}))`;
+    await sql`DELETE FROM users WHERE telegram_user_id IN (${testTgId}, ${concurrentTgId})`;
 
     // 1. Bootstrap new player: creates user with status 'NEW'
     const { player: created, isNew } = await playerRepo.bootstrapPlayer({
@@ -382,7 +384,10 @@ describe('PostgreSQL Constraint Enforcement (Integration Tests)', () => {
     expect(created.telegramUserId).toBe(testTgId);
     expect(created.displayName).toBe('Integration Player');
 
-    // 2. Re-bootstrap same player: retrieves existing, updates lastSeenAt, does not duplicate
+    // 2. Player chooses custom display name in profile
+    await playerRepo.updateProfile(created.id, { displayName: 'Custom Hero Name' });
+
+    // 3. Re-bootstrap same player: retrieves existing, preserves custom display name, updates username
     const { player: second, isNew: secondIsNew } = await playerRepo.bootstrapPlayer({
       id: testTgId,
       first_name: 'Integration',
@@ -392,9 +397,20 @@ describe('PostgreSQL Constraint Enforcement (Integration Tests)', () => {
 
     expect(secondIsNew).toBe(false);
     expect(second.id).toBe(created.id);
+    expect(second.displayName).toBe('Custom Hero Name'); // Preserved!
     expect(second.telegramUsername).toBe('integ_player_updated');
 
-    // 3. Direct insert duplicate telegram_user_id must violate unique constraint (SQLSTATE 23505)
+    // 4. Concurrent login test: simultaneous first-login attempts return exactly one player record without duplicate key error
+    const [resA, resB] = await Promise.all([
+      playerRepo.bootstrapPlayer({ id: concurrentTgId, first_name: 'Concurrent A' }),
+      playerRepo.bootstrapPlayer({ id: concurrentTgId, first_name: 'Concurrent B' }),
+    ]);
+    expect(resA.player.id).toBe(resB.player.id);
+    const userCount =
+      await sql`SELECT count(*)::int AS count FROM users WHERE telegram_user_id = ${concurrentTgId}`;
+    expect(userCount[0]?.count).toBe(1);
+
+    // 5. Direct insert duplicate telegram_user_id must violate unique constraint (SQLSTATE 23505)
     let dupTgError: { code?: string; constraint_name?: string; message: string } | undefined;
     try {
       await sql`
@@ -410,20 +426,32 @@ describe('PostgreSQL Constraint Enforcement (Integration Tests)', () => {
       'users_telegram_user_id_unique'
     );
 
-    // 4. Accept terms: transitions to ACTIVE and logs consent in user_consents
-    const activated = await playerRepo.acceptTerms(created.id, '1.4');
-    expect(activated?.status).toBe('ACTIVE');
+    // 6. Accept terms: atomic transaction transitions to ACTIVE and logs both terms and privacy consents
+    const acceptResult = await playerRepo.acceptTerms(created.id, ACTIVE_TERMS_POLICY_VERSION);
+    expect(acceptResult.success).toBe(true);
+    expect(acceptResult.player?.status).toBe('ACTIVE');
 
-    const consentRows = await sql`SELECT * FROM user_consents WHERE user_id = ${created.id}`;
-    expect(consentRows.length).toBe(1);
-    expect(consentRows[0]?.consent_type).toBe('TERMS_OF_SERVICE');
+    const consentRows =
+      await sql`SELECT * FROM user_consents WHERE user_id = ${created.id} ORDER BY consent_type`;
+    expect(consentRows.length).toBe(2);
+    expect(consentRows[0]?.consent_type).toBe('PRIVACY_POLICY');
+    expect(consentRows[1]?.consent_type).toBe('TERMS_OF_SERVICE');
 
-    // 5. Request deletion: transitions to DELETION_PENDING
-    const pendingDeletion = await playerRepo.requestDeletion(created.id);
+    // 7. Request deletion: transitions to DELETION_PENDING with 30-day scheduled deadline
+    const pendingDeletion = await playerRepo.requestDeletion(
+      created.id,
+      'Integration test deletion'
+    );
     expect(pendingDeletion?.status).toBe('DELETION_PENDING');
+    expect(pendingDeletion?.deletionScheduledAt).toBeDefined();
+
+    // 8. Cancel deletion: restores to ACTIVE
+    const restored = await playerRepo.cancelDeletion(created.id);
+    expect(restored?.status).toBe('ACTIVE');
+    expect(restored?.deletionRequestedAt).toBeNull();
 
     // Clean up
-    await sql`DELETE FROM user_consents WHERE user_id = ${created.id}`;
-    await sql`DELETE FROM users WHERE id = ${created.id}`;
+    await sql`DELETE FROM user_consents WHERE user_id IN (${created.id}, ${resA.player.id})`;
+    await sql`DELETE FROM users WHERE id IN (${created.id}, ${resA.player.id})`;
   });
 });

@@ -222,10 +222,18 @@ describe('Telegram Auth Fastify HTTP Endpoints', () => {
     expect(res.statusCode).toBe(200);
     const body = res.json();
     expect(body.token).toBeDefined();
-    expect(body.user.telegramUserId).toBe(88776655);
+    // ADR-012: Ensure raw telegramUserId is strictly absent from external auth response and JWT
+    expect(body.user.telegramUserId).toBeUndefined();
+    expect(JSON.stringify(body)).not.toContain('88776655');
     expect(body.user.displayName).toBe('Bethlehem');
     expect(body.user.status).toBe('NEW');
     expect(body.isNew).toBe(true);
+
+    // Verify JWT payload strictly omits telegramUserId
+    const jwt = await import('jsonwebtoken');
+    const decoded = jwt.default.decode(body.token) as Record<string, unknown>;
+    expect(decoded.sub).toBe(body.user.id);
+    expect(decoded.telegramUserId).toBeUndefined();
 
     // Verify user was persisted in repository
     const inRepo = await playerRepo.findByTelegramId(88776655);

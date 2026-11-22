@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import jwt from 'jsonwebtoken';
 import { loadEnv } from '@moxy-play/config';
-import { InMemoryPlayerRepository } from '@moxy-play/shared';
+import { InMemoryPlayerRepository, ACTIVE_TERMS_POLICY_VERSION } from '@moxy-play/shared';
 import { buildServer } from '../server.js';
 
 describe('Player Baseline & Lobby Routes', () => {
@@ -43,7 +43,7 @@ describe('Player Baseline & Lobby Routes', () => {
       expect(res.json().error.code).toBe('AUTH_TOKEN_REQUIRED');
     });
 
-    it('returns full player profile for authenticated user', async () => {
+    it('returns player profile strictly omitting private Telegram user ID (ADR-012)', async () => {
       const { player } = await playerRepo.bootstrapPlayer({
         id: 99112233,
         first_name: 'Almaz',
@@ -63,7 +63,6 @@ describe('Player Baseline & Lobby Routes', () => {
       expect(res.statusCode).toBe(200);
       const body = res.json();
       expect(body.id).toBe(player.id);
-      expect(body.telegramUserId).toBe(99112233);
       expect(body.displayName).toBe('Almaz');
       expect(body.telegramUsername).toBe('almaz_tg');
       expect(body.status).toBe('NEW');
@@ -73,11 +72,15 @@ describe('Player Baseline & Lobby Routes', () => {
         losses: 0,
         draws: 0,
       });
+
+      // Assert private telegramUserId is NOT exposed
+      expect(body.telegramUserId).toBeUndefined();
+      expect(JSON.stringify(body)).not.toContain('99112233');
     });
   });
 
   describe('PATCH /api/v1/players/me', () => {
-    it('updates player display name and locale with validation', async () => {
+    it('updates player display name and locale with validation, omitting telegramUserId', async () => {
       const { player } = await playerRepo.bootstrapPlayer({
         id: 88223344,
         first_name: 'Initial Name',
@@ -101,6 +104,8 @@ describe('Player Baseline & Lobby Routes', () => {
       const body = res.json();
       expect(body.displayName).toBe('Updated Name');
       expect(body.locale).toBe('am');
+      expect(body.telegramUserId).toBeUndefined();
+      expect(JSON.stringify(body)).not.toContain('88223344');
 
       // Verify repository updated
       const updated = await playerRepo.findById(player.id);
@@ -150,7 +155,8 @@ describe('Player Baseline & Lobby Routes', () => {
         },
         payload: {
           acceptedTerms: true,
-          policyVersion: '1.4',
+          acceptedPrivacy: true,
+          policyVersion: ACTIVE_TERMS_POLICY_VERSION,
         },
       });
 
@@ -159,6 +165,30 @@ describe('Player Baseline & Lobby Routes', () => {
 
       const updated = await playerRepo.findById(player.id);
       expect(updated?.status).toBe('ACTIVE');
+    });
+
+    it('rejects terms payload with invalid policyVersion', async () => {
+      const { player } = await playerRepo.bootstrapPlayer({
+        id: 66445567,
+        first_name: 'PolicyHacker',
+      });
+
+      const token = generateTestToken(player.id);
+
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/players/me/accept-terms',
+        headers: {
+          authorization: `Bearer ${token}`,
+        },
+        payload: {
+          acceptedTerms: true,
+          policyVersion: 'OUTDATED_V1',
+        },
+      });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error.code).toBe('VALIDATION_ERROR');
     });
 
     it('rejects terms payload with acceptedTerms: false', async () => {
@@ -185,8 +215,8 @@ describe('Player Baseline & Lobby Routes', () => {
     });
   });
 
-  describe('POST /api/v1/players/me/request-deletion', () => {
-    it('transitions player to DELETION_PENDING with confirmation', async () => {
+  describe('POST /api/v1/players/me/request-deletion and cancel-deletion', () => {
+    it('transitions player to DELETION_PENDING with 30-day grace period and cancels back to ACTIVE', async () => {
       const { player } = await playerRepo.bootstrapPlayer({
         id: 44667788,
         first_name: 'LeavingPlayer',
@@ -194,6 +224,7 @@ describe('Player Baseline & Lobby Routes', () => {
 
       const token = generateTestToken(player.id);
 
+      // 1. Request deletion
       const res = await app.inject({
         method: 'POST',
         url: '/api/v1/players/me/request-deletion',
@@ -207,10 +238,33 @@ describe('Player Baseline & Lobby Routes', () => {
       });
 
       expect(res.statusCode).toBe(200);
-      expect(res.json().status).toBe('DELETION_PENDING');
+      const delBody = res.json();
+      expect(delBody.status).toBe('DELETION_PENDING');
+      expect(delBody.scheduledAt).toBeDefined();
 
       const inRepo = await playerRepo.findById(player.id);
       expect(inRepo?.status).toBe('DELETION_PENDING');
+      expect(inRepo?.deletionScheduledAt).toBeDefined();
+
+      // 2. Cancel deletion restores to ACTIVE
+      const cancelRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/players/me/cancel-deletion',
+        headers: {
+          authorization: `Bearer ${token}`,
+        },
+        payload: {
+          confirmation: 'CANCEL_DELETION',
+        },
+      });
+
+      expect(cancelRes.statusCode).toBe(200);
+      const cancelBody = cancelRes.json();
+      expect(cancelBody.status).toBe('ACTIVE');
+
+      const restoredRepo = await playerRepo.findById(player.id);
+      expect(restoredRepo?.status).toBe('ACTIVE');
+      expect(restoredRepo?.deletionRequestedAt).toBeNull();
     });
 
     it('rejects deletion request without exact confirmation keyword', async () => {

@@ -3,7 +3,7 @@ import { type AddressInfo } from 'node:net';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import jwt from 'jsonwebtoken';
 import { io as ioClient, type Socket as ClientSocket } from 'socket.io-client';
-import { setupSocketIO, createSocketAuthMiddleware } from './index.js';
+import { setupSocketIO, createSocketAuthMiddleware, type AuthenticatedSocketData } from './index.js';
 
 describe('Socket.IO Payload Validation & Security (Real Server & Client)', () => {
   const jwtSecret = 'a_very_secure_and_long_jwt_secret_key_minimum_32_chars';
@@ -395,6 +395,123 @@ describe('Socket.IO Payload Validation & Security (Real Server & Client)', () =>
       });
 
       client.on('connect_error', reject);
+    });
+  });
+
+  describe('Server-Authoritative Player Status Authorization (P0 Requirement 3.5)', () => {
+    it('rejects connection when player account is not found in player repository', async () => {
+      const { InMemoryPlayerRepository } = await import('@moxy-play/shared');
+      const playerRepo = new InMemoryPlayerRepository();
+      const middleware = createSocketAuthMiddleware(jwtSecret, 'development', playerRepo);
+
+      const unkToken = jwt.sign(
+        { sub: 'usr_non_existent', displayName: 'Ghost Player' },
+        jwtSecret,
+        {
+          algorithm: 'HS256',
+          issuer: 'moxy-play-api',
+          audience: 'moxy-play-client',
+          expiresIn: '15m',
+        }
+      );
+
+      const mockSocket = {
+        handshake: { auth: { token: unkToken }, headers: {} },
+        data: {},
+      };
+
+      let capturedError: Error | undefined;
+      await middleware(mockSocket, (err) => {
+        capturedError = err;
+      });
+
+      expect(capturedError?.message).toContain('AUTH_USER_NOT_FOUND');
+    });
+
+    it('rejects connection when player account status is SUSPENDED or DELETION_PENDING', async () => {
+      const { InMemoryPlayerRepository } = await import('@moxy-play/shared');
+      const playerRepo = new InMemoryPlayerRepository();
+
+      const { player: suspPlayer } = await playerRepo.bootstrapPlayer({
+        id: 12345,
+        first_name: 'Suspended',
+      });
+      suspPlayer.status = 'SUSPENDED';
+
+      const { player: delPlayer } = await playerRepo.bootstrapPlayer({
+        id: 67890,
+        first_name: 'Deleting',
+      });
+      delPlayer.status = 'DELETION_PENDING';
+
+      const middleware = createSocketAuthMiddleware(jwtSecret, 'development', playerRepo);
+
+      const suspToken = jwt.sign(
+        { sub: suspPlayer.id, displayName: 'Suspended Player' },
+        jwtSecret,
+        {
+          algorithm: 'HS256',
+          issuer: 'moxy-play-api',
+          audience: 'moxy-play-client',
+          expiresIn: '15m',
+        }
+      );
+
+      let suspError: Error | undefined;
+      await middleware(
+        { handshake: { auth: { token: suspToken }, headers: {} }, data: {} },
+        (err) => {
+          suspError = err;
+        }
+      );
+      expect(suspError?.message).toContain('AUTH_ACCOUNT_NOT_ACTIVE');
+      expect(suspError?.message).toContain('SUSPENDED');
+
+      const delToken = jwt.sign({ sub: delPlayer.id, displayName: 'Deleting Player' }, jwtSecret, {
+        algorithm: 'HS256',
+        issuer: 'moxy-play-api',
+        audience: 'moxy-play-client',
+        expiresIn: '15m',
+      });
+
+      let delError: Error | undefined;
+      await middleware(
+        { handshake: { auth: { token: delToken }, headers: {} }, data: {} },
+        (err) => {
+          delError = err;
+        }
+      );
+      expect(delError?.message).toContain('AUTH_ACCOUNT_NOT_ACTIVE');
+      expect(delError?.message).toContain('DELETION_PENDING');
+    });
+
+    it('allows connection when player account status is ACTIVE', async () => {
+      const { InMemoryPlayerRepository } = await import('@moxy-play/shared');
+      const playerRepo = new InMemoryPlayerRepository();
+
+      const { player } = await playerRepo.bootstrapPlayer({ id: 111222, first_name: 'Active' });
+      player.status = 'ACTIVE';
+
+      const middleware = createSocketAuthMiddleware(jwtSecret, 'development', playerRepo);
+
+      const activeToken = jwt.sign({ sub: player.id, displayName: 'Active Player' }, jwtSecret, {
+        algorithm: 'HS256',
+        issuer: 'moxy-play-api',
+        audience: 'moxy-play-client',
+        expiresIn: '15m',
+      });
+
+      const socketData: AuthenticatedSocketData = {};
+      let nextCalledWithoutError = false;
+      await middleware(
+        { handshake: { auth: { token: activeToken }, headers: {} }, data: socketData },
+        (err) => {
+          if (!err) nextCalledWithoutError = true;
+        }
+      );
+
+      expect(nextCalledWithoutError).toBe(true);
+      expect((socketData.user as { userId: string }).userId).toBe(player.id);
     });
   });
 });

@@ -29,6 +29,9 @@ export const users = pgTable(
       .notNull()
       .default('NEW'),
     locale: text('locale').notNull().default('en'),
+    deletionRequestedAt: timestamp('deletion_requested_at', { withTimezone: true }),
+    deletionScheduledAt: timestamp('deletion_scheduled_at', { withTimezone: true }),
+    deletionReason: text('deletion_reason'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true })
       .notNull()

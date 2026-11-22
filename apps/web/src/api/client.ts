@@ -2,7 +2,6 @@ export interface AuthResponse {
   token: string;
   user: {
     id: string;
-    telegramUserId: number;
     telegramUsername: string | null;
     displayName: string;
     avatarUrl: string | null;
@@ -15,7 +14,6 @@ export interface AuthResponse {
 
 export interface PlayerProfileResponse {
   id: string;
-  telegramUserId: number;
   telegramUsername: string | null;
   displayName: string;
   avatarUrl: string | null;
@@ -23,7 +21,9 @@ export interface PlayerProfileResponse {
   locale: string;
   createdAt: string;
   lastSeenAt: string;
-  stats: {
+  deletionRequestedAt?: string | null;
+  deletionScheduledAt?: string | null;
+  stats?: {
     gamesPlayed: number;
     wins: number;
     losses: number;
@@ -51,7 +51,7 @@ export interface LobbyResponse {
     avatarUrl: string | null;
     status: 'NEW' | 'TERMS_PENDING' | 'ACTIVE' | 'SUSPENDED' | 'DELETION_PENDING' | 'DELETED';
     locale: string;
-    stats: {
+    stats?: {
       gamesPlayed: number;
       wins: number;
       losses: number;
@@ -141,7 +141,7 @@ export async function updatePlayerProfile(
 
 export async function acceptOnboardingTerms(
   token: string,
-  policyVersion = '1.4'
+  policyVersion = 'TERMS_DRAFT_2026_V1'
 ): Promise<{ success: boolean; status: string }> {
   const res = await fetch(`${API_BASE}/players/me/accept-terms`, {
     method: 'POST',
@@ -149,7 +149,7 @@ export async function acceptOnboardingTerms(
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,
     },
-    body: JSON.stringify({ acceptedTerms: true, policyVersion }),
+    body: JSON.stringify({ acceptedTerms: true, acceptedPrivacy: true, policyVersion }),
   });
   if (!res.ok) {
     const errorJson = await res.json().catch(() => ({}));
@@ -161,7 +161,7 @@ export async function acceptOnboardingTerms(
 export async function requestAccountDeletion(
   token: string,
   reason?: string
-): Promise<{ success: boolean; status: string; message: string }> {
+): Promise<{ success: boolean; status: string; message: string; scheduledAt?: string }> {
   const res = await fetch(`${API_BASE}/players/me/request-deletion`, {
     method: 'POST',
     headers: {
@@ -173,6 +173,24 @@ export async function requestAccountDeletion(
   if (!res.ok) {
     const errorJson = await res.json().catch(() => ({}));
     throw new Error(errorJson?.error?.message || `Failed to request deletion (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function cancelAccountDeletion(
+  token: string
+): Promise<{ success: boolean; status: string; message: string; user?: PlayerProfileResponse }> {
+  const res = await fetch(`${API_BASE}/players/me/cancel-deletion`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ confirmation: 'CANCEL_DELETION' }),
+  });
+  if (!res.ok) {
+    const errorJson = await res.json().catch(() => ({}));
+    throw new Error(errorJson?.error?.message || `Failed to cancel deletion (${res.status})`);
   }
   return res.json();
 }

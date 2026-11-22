@@ -2,7 +2,11 @@ import type { Server as HttpServer } from 'node:http';
 import { Server as SocketIOServer, type Socket } from 'socket.io';
 import jwt from 'jsonwebtoken';
 import { loadEnv } from '@moxy-play/config';
-import type { ClientToServerEvents, ServerToClientEvents } from '@moxy-play/shared';
+import type {
+  ClientToServerEvents,
+  ServerToClientEvents,
+  IPlayerRepository,
+} from '@moxy-play/shared';
 import {
   joinRoomSchema,
   leaveRoomSchema,
@@ -15,6 +19,7 @@ export interface AuthenticatedSocketData {
     userId: string;
     username?: string;
     displayName: string;
+    status?: string;
     isDevMock?: boolean;
   };
   tokenExpiresAtMs?: number;
@@ -27,8 +32,12 @@ export type MoxySocket = Socket<
   AuthenticatedSocketData
 >;
 
-export function createSocketAuthMiddleware(jwtSecret: string, nodeEnv: string) {
-  return (
+export function createSocketAuthMiddleware(
+  jwtSecret: string,
+  nodeEnv: string,
+  playerRepo?: IPlayerRepository
+) {
+  return async (
     socket: {
       handshake: { auth?: { token?: string }; headers?: { authorization?: string } };
       data: AuthenticatedSocketData;
@@ -58,6 +67,7 @@ export function createSocketAuthMiddleware(jwtSecret: string, nodeEnv: string) {
         sub: string;
         username?: string;
         displayName: string;
+        status?: string;
         isDevMock?: boolean;
         exp?: number;
       };
@@ -81,10 +91,30 @@ export function createSocketAuthMiddleware(jwtSecret: string, nodeEnv: string) {
         return next(new Error('AUTH_INVALID_TOKEN: Session JWT has already expired'));
       }
 
+      // Server-Authoritative Account Status Verification (P0 Requirement 3.5)
+      let playerStatus = decoded.status || 'ACTIVE';
+      if (playerRepo) {
+        const player = await playerRepo.findById(decoded.sub);
+        if (!player) {
+          return next(
+            new Error('AUTH_USER_NOT_FOUND: Player account associated with token was not found')
+          );
+        }
+        if (player.status !== 'ACTIVE') {
+          return next(
+            new Error(
+              `AUTH_ACCOUNT_NOT_ACTIVE: Only active players may connect to real-time multiplayer services (current status: ${player.status})`
+            )
+          );
+        }
+        playerStatus = player.status;
+      }
+
       socket.data.user = {
         userId: decoded.sub,
         username: decoded.username,
         displayName: decoded.displayName,
+        status: playerStatus,
         isDevMock: decoded.isDevMock,
       };
 
@@ -100,7 +130,8 @@ export function createSocketAuthMiddleware(jwtSecret: string, nodeEnv: string) {
 
 export function setupSocketIO(
   httpServer: HttpServer,
-  corsOrigin: string
+  corsOrigin: string,
+  playerRepo?: IPlayerRepository
 ): SocketIOServer<
   ClientToServerEvents,
   ServerToClientEvents,
@@ -128,8 +159,8 @@ export function setupSocketIO(
     pingTimeout: 5000,
   });
 
-  // Authentication Middleware: Verify JWT session before granting socket access
-  io.use(createSocketAuthMiddleware(env.JWT_SECRET, env.NODE_ENV));
+  // Authentication Middleware: Verify JWT session and player status before granting socket access
+  io.use(createSocketAuthMiddleware(env.JWT_SECRET, env.NODE_ENV, playerRepo));
 
   io.on('connection', (socket) => {
     // Session Expiration Guard: Sockets must not remain authorized indefinitely

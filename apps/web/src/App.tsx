@@ -90,7 +90,7 @@ export const App: React.FC = () => {
   // Handle Terms Acceptance
   const handleAcceptTerms = async () => {
     if (!sessionToken) return;
-    await acceptOnboardingTerms(sessionToken, '1.4');
+    await acceptOnboardingTerms(sessionToken, 'TERMS_DRAFT_2026_V1');
     // Refresh lobby and profile
     const updatedLobby = await getLobbyData(sessionToken);
     setLobbyData(updatedLobby);
