@@ -1,10 +1,16 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { io, type Socket } from 'socket.io-client';
 import { Header } from './components/Header.js';
 import { MockAuthBadge } from './components/MockAuthBadge.js';
 import { GameCard, type GameInfo } from './components/GameCard.js';
 import { OnboardingModal } from './components/OnboardingModal.js';
 import { ProfileModal } from './components/ProfileModal.js';
-import { Sparkles, Trophy, Loader2, AlertCircle } from 'lucide-react';
+import { CreateRoomModal } from './components/CreateRoomModal.js';
+import { JoinRoomModal } from './components/JoinRoomModal.js';
+import { RoomLobbyView } from './components/RoomLobbyView.js';
+import { ReadyCheckModal } from './components/ReadyCheckModal.js';
+import { ReconnectBanner } from './components/ReconnectBanner.js';
+import { Sparkles, Trophy, Loader2, AlertCircle, PlusCircle, LogIn, Users } from 'lucide-react';
 import {
   loginWithTelegram,
   loginWithDevMock,
@@ -15,7 +21,10 @@ import {
   requestAccountDeletion,
   type LobbyResponse,
   type PlayerProfileResponse,
+  type RoomDto,
 } from './api/client.js';
+
+const SOCKET_URL = import.meta.env.VITE_SOCKET_URL || 'http://localhost:3000';
 
 export const App: React.FC = () => {
   const [sessionToken, setSessionToken] = useState<string | null>(null);
@@ -26,9 +35,37 @@ export const App: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [isDevMock, setIsDevMock] = useState(false);
 
+  // Modals & Navigation
   const [selectedGame, setSelectedGame] = useState<GameInfo | null>(null);
-  const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [showProfileModal, setShowProfileModal] = useState(false);
+  const [showCreateRoomModal, setShowCreateRoomModal] = useState(false);
+  const [showJoinRoomModal, setShowJoinRoomModal] = useState(false);
+
+  // Real-Time Socket & Presence State
+  const socketRef = useRef<Socket | null>(null);
+  const [socketConnected, setSocketConnected] = useState(true);
+  const [socketReconnecting, setSocketReconnecting] = useState(false);
+
+  // Room Management State
+  const [activeRoom, setActiveRoom] = useState<RoomDto | null>(null);
+  const [activeRoomCode, setActiveRoomCode] = useState<string | null>(null);
+  const [activeInviteToken, setActiveInviteToken] = useState<string | null>(null);
+
+  // Matchmaking State
+  const [searchingQueue, setSearchingQueue] = useState<{
+    gameSlug: string;
+    playersInQueue: number;
+    waitTimeSec: number;
+  } | null>(null);
+
+  // 5-Second Ready Check State
+  const [readyCheck, setReadyCheck] = useState<{
+    matchId: string;
+    deadlineMs: number;
+    readyPlayers: number;
+    totalPlayers: number;
+    hasConfirmed: boolean;
+  } | null>(null);
 
   // Authenticate and load lobby
   const initializeAuth = useCallback(async () => {
@@ -61,7 +98,6 @@ export const App: React.FC = () => {
         const authRes = await loginWithTelegram(tg.initData);
         token = authRes.token;
       } else if (import.meta.env.DEV) {
-        // 2. Development Mock Auth fallback
         mock = true;
         const mockRes = await loginWithDevMock(1);
         token = mockRes.token;
@@ -72,7 +108,6 @@ export const App: React.FC = () => {
       setSessionToken(token);
       setIsDevMock(mock);
 
-      // 3. Fetch Lobby Data
       const lobby = await getLobbyData(token);
       setLobbyData(lobby);
     } catch (err) {
@@ -87,16 +122,163 @@ export const App: React.FC = () => {
     initializeAuth();
   }, [initializeAuth]);
 
-  // Handle Terms Acceptance
+  // Setup Real-Time Socket.IO connection
+  useEffect(() => {
+    if (!sessionToken) return;
+
+    const socket = io(SOCKET_URL, {
+      auth: { token: sessionToken },
+      transports: ['websocket', 'polling'],
+      reconnection: true,
+      reconnectionAttempts: 10,
+      reconnectionDelay: 1000,
+    });
+
+    socketRef.current = socket;
+
+    socket.on('connect', () => {
+      setSocketConnected(true);
+      setSocketReconnecting(false);
+
+      // If already in an active room, rejoin room socket channel
+      if (activeRoom) {
+        socket.emit('room:join', { roomId: activeRoom.id });
+      }
+    });
+
+    socket.on('disconnect', () => {
+      setSocketConnected(false);
+      setSocketReconnecting(true);
+    });
+
+    socket.on(
+      'room:state_updated',
+      (data: { roomId: string; roomVersion: number; players: unknown[]; status: string }) => {
+        setActiveRoom((prev) => {
+          if (!prev || prev.id !== data.roomId) return prev;
+          return {
+            ...prev,
+            roomVersion: data.roomVersion,
+            status: data.status as RoomDto['status'],
+            players: data.players as RoomDto['players'],
+          };
+        });
+      }
+    );
+
+    socket.on(
+      'matchmaking:queue_status',
+      (data: { gameSlug: string; playersInQueue: number; waitTimeSec: number }) => {
+        setSearchingQueue({
+          gameSlug: data.gameSlug,
+          playersInQueue: data.playersInQueue,
+          waitTimeSec: data.waitTimeSec,
+        });
+      }
+    );
+
+    socket.on('matchmaking:match_found', (data: { matchId: string; deadlineMs: number }) => {
+      setSearchingQueue(null);
+      setReadyCheck({
+        matchId: data.matchId,
+        deadlineMs: data.deadlineMs,
+        readyPlayers: 0,
+        totalPlayers: 2,
+        hasConfirmed: false,
+      });
+    });
+
+    socket.on(
+      'matchmaking:ready_check_state',
+      (data: { matchId: string; readyPlayers: number; totalPlayers: number }) => {
+        setReadyCheck((prev) => {
+          if (!prev || prev.matchId !== data.matchId) return prev;
+          return {
+            ...prev,
+            readyPlayers: data.readyPlayers,
+            totalPlayers: data.totalPlayers,
+          };
+        });
+      }
+    );
+
+    socket.on('matchmaking:ready_check_cancelled', () => {
+      setReadyCheck(null);
+    });
+
+    return () => {
+      socket.disconnect();
+      socketRef.current = null;
+    };
+  }, [sessionToken]);
+
+  // Handle Matchmaking Quick Join
+  const handleStartMatchmaking = (gameSlug: string) => {
+    if (!socketRef.current) return;
+    socketRef.current.emit('matchmaking:queue_join', { gameSlug });
+    setSearchingQueue({
+      gameSlug,
+      playersInQueue: 1,
+      waitTimeSec: 5,
+    });
+    setSelectedGame(null);
+  };
+
+  // Handle Matchmaking Leave
+  const handleCancelMatchmaking = () => {
+    if (!socketRef.current) return;
+    socketRef.current.emit('matchmaking:queue_leave', { gameSlug: searchingQueue?.gameSlug ?? '' });
+    setSearchingQueue(null);
+  };
+
+  // Ready Check Confirm
+  const handleConfirmReadyCheck = () => {
+    if (!socketRef.current || !readyCheck) return;
+    socketRef.current.emit('matchmaking:ready_confirm', { matchId: readyCheck.matchId });
+    setReadyCheck((prev) => (prev ? { ...prev, hasConfirmed: true } : null));
+  };
+
+  // Ready Check Decline
+  const handleDeclineReadyCheck = () => {
+    if (!socketRef.current || !readyCheck) return;
+    socketRef.current.emit('matchmaking:ready_decline', { matchId: readyCheck.matchId });
+    setReadyCheck(null);
+  };
+
+  // Room Creation Handler
+  const handleRoomCreated = (room: RoomDto, roomCode: string, inviteToken: string) => {
+    setActiveRoom(room);
+    setActiveRoomCode(roomCode);
+    setActiveInviteToken(inviteToken);
+    setShowCreateRoomModal(false);
+    setSelectedGame(null);
+
+    // Join room channel via socket
+    if (socketRef.current) {
+      socketRef.current.emit('room:join', { roomId: room.id });
+    }
+  };
+
+  // Room Join Handler
+  const handleRoomJoined = (room: RoomDto) => {
+    setActiveRoom(room);
+    setShowJoinRoomModal(false);
+    setSelectedGame(null);
+
+    if (socketRef.current) {
+      socketRef.current.emit('room:join', { roomId: room.id });
+    }
+  };
+
+  // Terms Acceptance
   const handleAcceptTerms = async () => {
     if (!sessionToken) return;
     await acceptOnboardingTerms(sessionToken, 'TERMS_DRAFT_2026_V1');
-    // Refresh lobby and profile
     const updatedLobby = await getLobbyData(sessionToken);
     setLobbyData(updatedLobby);
   };
 
-  // Open Profile View
+  // Profile Management
   const handleOpenProfile = async () => {
     if (!sessionToken) return;
     try {
@@ -108,7 +290,6 @@ export const App: React.FC = () => {
     }
   };
 
-  // Update Profile
   const handleUpdateProfile = async (data: { displayName?: string; locale?: string }) => {
     if (!sessionToken) return;
     const updated = await updatePlayerProfile(sessionToken, data);
@@ -125,7 +306,6 @@ export const App: React.FC = () => {
     }
   };
 
-  // Request Deletion
   const handleRequestDeletion = async () => {
     if (!sessionToken) return;
     await requestAccountDeletion(sessionToken);
@@ -167,6 +347,7 @@ export const App: React.FC = () => {
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-950 text-slate-100">
+      <ReconnectBanner connected={socketConnected} reconnecting={socketReconnecting} />
       <MockAuthBadge isDevMock={isDevMock} mockUsername={player.telegramUsername ?? undefined} />
       <Header
         displayName={player.displayName}
@@ -181,14 +362,14 @@ export const App: React.FC = () => {
           <div className="relative z-10 space-y-2">
             <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-purple-500/20 text-purple-300 text-xs font-medium border border-purple-500/30">
               <Sparkles className="w-3.5 h-3.5 text-purple-400" />
-              <span>100% Free-to-Play</span>
+              <span>Multiplayer Foundation Active (Stage 4)</span>
             </div>
             <h2 className="text-xl font-bold text-white tracking-tight">
               Welcome to Moxy Play, {player.displayName}!
             </h2>
             <p className="text-xs text-slate-300 leading-relaxed max-w-md">
-              Authentication and player baseline are active. Real-time multiplayer rooms, private
-              invites, and matchmaking launch in Stage 4.
+              Create custom rooms, join by 6-character code, or jump into instant matchmaking with
+              5-second ready checks!
             </p>
           </div>
           <div className="absolute right-3 -bottom-2 text-7xl opacity-15 select-none pointer-events-none">
@@ -196,13 +377,69 @@ export const App: React.FC = () => {
           </div>
         </section>
 
-        {/* Catalog Section */}
+        {/* Quick Multiplayer Actions */}
+        <section className="flex gap-3">
+          <button
+            onClick={() => setShowCreateRoomModal(true)}
+            className="flex-1 py-3 px-4 rounded-2xl bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-semibold text-xs flex items-center justify-center gap-2 shadow-lg shadow-purple-900/30 transition active:scale-[0.98]"
+          >
+            <PlusCircle className="w-4 h-4" />
+            <span>Create Room</span>
+          </button>
+          <button
+            onClick={() => setShowJoinRoomModal(true)}
+            className="flex-1 py-3 px-4 rounded-2xl bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-slate-200 font-semibold text-xs flex items-center justify-center gap-2 transition active:scale-[0.98]"
+          >
+            <LogIn className="w-4 h-4 text-purple-400" />
+            <span>Join with Code</span>
+          </button>
+        </section>
+
+        {/* Active Searching Matchmaking Banner */}
+        {searchingQueue && (
+          <section className="p-4 rounded-2xl bg-purple-950/60 border border-purple-500/40 flex items-center justify-between shadow-lg animate-pulse">
+            <div className="flex items-center gap-3">
+              <Loader2 className="w-5 h-5 text-purple-400 animate-spin" />
+              <div>
+                <div className="font-bold text-sm text-white">Searching for Opponent...</div>
+                <div className="text-xs text-purple-300">
+                  Game: {searchingQueue.gameSlug.toUpperCase()} • ~{searchingQueue.waitTimeSec}s
+                  wait
+                </div>
+              </div>
+            </div>
+            <button
+              onClick={handleCancelMatchmaking}
+              className="py-1.5 px-3 rounded-lg bg-rose-600/30 hover:bg-rose-600/50 text-rose-300 border border-rose-500/50 text-xs font-semibold"
+            >
+              Cancel
+            </button>
+          </section>
+        )}
+
+        {/* Active Room Lobby View */}
+        {activeRoom && (
+          <RoomLobbyView
+            token={sessionToken!}
+            room={activeRoom}
+            roomCode={activeRoomCode ?? undefined}
+            inviteToken={activeInviteToken ?? undefined}
+            currentUserId={player.id}
+            onLeave={() => {
+              setActiveRoom(null);
+              setActiveRoomCode(null);
+              setActiveInviteToken(null);
+            }}
+          />
+        )}
+
+        {/* Game Catalog */}
         <section className="space-y-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Trophy className="w-4 h-4 text-purple-400" />
               <h2 className="font-semibold text-sm text-slate-200 uppercase tracking-wider">
-                Game Catalog
+                Multiplayer Game Roster
               </h2>
             </div>
             <span className="text-xs text-slate-500">{catalogue.length} Games</span>
@@ -220,7 +457,7 @@ export const App: React.FC = () => {
                   players: game.players,
                   icon: game.icon,
                   color: game.color,
-                  status: 'coming_soon',
+                  status: 'available',
                 }}
                 onSelect={(g) => setSelectedGame(g)}
               />
@@ -228,7 +465,7 @@ export const App: React.FC = () => {
           </div>
         </section>
 
-        {/* Selected Game Modal */}
+        {/* Selected Game Actions Modal */}
         {selectedGame && (
           <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-end sm:items-center justify-center p-4">
             <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 w-full max-w-md space-y-4 shadow-2xl animate-in fade-in slide-in-from-bottom duration-200">
@@ -241,10 +478,7 @@ export const App: React.FC = () => {
                   </div>
                 </div>
                 <button
-                  onClick={() => {
-                    setSelectedGame(null);
-                    setActionNotice(null);
-                  }}
+                  onClick={() => setSelectedGame(null)}
                   className="w-8 h-8 rounded-full bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center text-sm"
                   aria-label="Close modal"
                 >
@@ -254,29 +488,59 @@ export const App: React.FC = () => {
 
               <p className="text-xs text-slate-300 leading-relaxed">{selectedGame.description}</p>
 
-              {actionNotice && (
-                <div className="p-3 rounded-xl bg-purple-950/60 border border-purple-500/30 text-purple-200 text-xs flex items-center gap-2">
-                  <Sparkles className="w-4 h-4 text-purple-400 shrink-0" />
-                  <span>{actionNotice}</span>
-                </div>
-              )}
-
               <div className="pt-2 flex flex-col gap-2">
                 <button
-                  onClick={() => setActionNotice('Multiplayer matchmaking arrives in Stage 4!')}
-                  className="w-full py-3 px-4 rounded-xl bg-purple-600 hover:bg-purple-500 active:scale-[0.98] transition font-semibold text-sm text-white shadow-lg shadow-purple-600/30"
+                  onClick={() => handleStartMatchmaking(selectedGame.slug)}
+                  className="w-full py-3 px-4 rounded-xl bg-purple-600 hover:bg-purple-500 active:scale-[0.98] transition font-semibold text-sm text-white shadow-lg shadow-purple-600/30 flex items-center justify-center gap-2"
                 >
-                  Find Quick Match (Stage 4)
+                  <Users className="w-4 h-4" />
+                  <span>Find Quick Match</span>
                 </button>
                 <button
-                  onClick={() => setActionNotice('Private room lobbies arrive in Stage 4!')}
-                  className="w-full py-3 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-[0.98] transition font-semibold text-sm text-slate-200 border border-slate-700"
+                  onClick={() => {
+                    setSelectedGame(null);
+                    setShowCreateRoomModal(true);
+                  }}
+                  className="w-full py-3 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-[0.98] transition font-semibold text-sm text-slate-200 border border-slate-700 flex items-center justify-center gap-2"
                 >
-                  Create Private Room (Stage 4)
+                  <PlusCircle className="w-4 h-4 text-purple-400" />
+                  <span>Create Private Room</span>
                 </button>
               </div>
             </div>
           </div>
+        )}
+
+        {/* Create Room Modal */}
+        {showCreateRoomModal && sessionToken && (
+          <CreateRoomModal
+            token={sessionToken}
+            gameSlug={selectedGame?.slug ?? 'xo'}
+            onClose={() => setShowCreateRoomModal(false)}
+            onRoomCreated={handleRoomCreated}
+          />
+        )}
+
+        {/* Join Room Modal */}
+        {showJoinRoomModal && sessionToken && (
+          <JoinRoomModal
+            token={sessionToken}
+            onClose={() => setShowJoinRoomModal(false)}
+            onRoomJoined={handleRoomJoined}
+          />
+        )}
+
+        {/* 5-Second Ready Check Modal */}
+        {readyCheck && (
+          <ReadyCheckModal
+            matchId={readyCheck.matchId}
+            deadlineMs={readyCheck.deadlineMs}
+            readyPlayers={readyCheck.readyPlayers}
+            totalPlayers={readyCheck.totalPlayers}
+            hasConfirmed={readyCheck.hasConfirmed}
+            onConfirm={handleConfirmReadyCheck}
+            onDecline={handleDeclineReadyCheck}
+          />
         )}
 
         {/* Onboarding Modal */}

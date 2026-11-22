@@ -6,13 +6,18 @@ import type {
   ClientToServerEvents,
   ServerToClientEvents,
   IPlayerRepository,
+  IRoomRepository,
 } from '@moxy-play/shared';
 import {
   joinRoomSchema,
   leaveRoomSchema,
   matchmakingQueueSchema,
   clientActionEnvelopeSchema,
+  readyConfirmSchema,
+  readyDeclineSchema,
 } from '@moxy-play/validation';
+import { type IMatchmakingService } from '../services/matchmaking.js';
+import { type IPresenceService, InMemoryPresenceService } from '../services/presence.js';
 
 export interface AuthenticatedSocketData {
   user?: {
@@ -31,6 +36,13 @@ export type MoxySocket = Socket<
   Record<string, never>,
   AuthenticatedSocketData
 >;
+
+export interface SetupSocketOptions {
+  playerRepo?: IPlayerRepository;
+  roomRepo?: IRoomRepository;
+  matchmakingService?: IMatchmakingService;
+  presenceService?: IPresenceService;
+}
 
 export function createSocketAuthMiddleware(
   jwtSecret: string,
@@ -131,7 +143,7 @@ export function createSocketAuthMiddleware(
 export function setupSocketIO(
   httpServer: HttpServer,
   corsOrigin: string,
-  playerRepo?: IPlayerRepository
+  optionsOrPlayerRepo?: IPlayerRepository | SetupSocketOptions
 ): SocketIOServer<
   ClientToServerEvents,
   ServerToClientEvents,
@@ -139,6 +151,16 @@ export function setupSocketIO(
   AuthenticatedSocketData
 > {
   const env = loadEnv();
+
+  const options: SetupSocketOptions =
+    optionsOrPlayerRepo && 'findById' in optionsOrPlayerRepo
+      ? { playerRepo: optionsOrPlayerRepo }
+      : (optionsOrPlayerRepo as SetupSocketOptions) || {};
+
+  const playerRepo = options.playerRepo;
+  const roomRepo = options.roomRepo;
+  const matchmakingService = options.matchmakingService;
+  const presenceService = options.presenceService || new InMemoryPresenceService();
 
   // Harden CORS: forbid wildcard in production
   const origins = corsOrigin === '*' ? false : corsOrigin.split(',').map((o) => o.trim());
@@ -162,7 +184,27 @@ export function setupSocketIO(
   // Authentication Middleware: Verify JWT session and player status before granting socket access
   io.use(createSocketAuthMiddleware(env.JWT_SECRET, env.NODE_ENV, playerRepo));
 
+  // Hook matchmaking timeout notifications to emit cancel events to sockets
+  if (matchmakingService) {
+    matchmakingService.setReadyCheckTimeoutHandler((session) => {
+      for (const player of session.players) {
+        io.to(`user:${player.userId}`).emit('matchmaking:ready_check_cancelled', {
+          matchId: session.matchId,
+          reason: 'TIMEOUT',
+        });
+      }
+    });
+  }
+
   io.on('connection', (socket) => {
+    const user = socket.data.user!;
+
+    // Join private player channel for directed server notifications
+    socket.join(`user:${user.userId}`);
+
+    // Register presence
+    presenceService.registerConnection(user.userId, socket.id);
+
     // Session Expiration Guard: Sockets must not remain authorized indefinitely
     const isTokenExpired = () => {
       return Boolean(socket.data.tokenExpiresAtMs && Date.now() >= socket.data.tokenExpiresAtMs);
@@ -178,7 +220,6 @@ export function setupSocketIO(
       socket.disconnect(true);
     };
 
-    // If token already expired upon connection, terminate immediately
     if (isTokenExpired()) {
       handleExpiredSession();
       return;
@@ -193,16 +234,17 @@ export function setupSocketIO(
       }, remainingMs);
     }
 
-    // Ensure timer cleanup on disconnect to avoid resource leaks
+    // Ensure timer cleanup & presence disconnection on disconnect
     socket.on('disconnect', () => {
       if (expiryTimer) {
         clearTimeout(expiryTimer);
         expiryTimer = null;
       }
+      presenceService.registerDisconnection(user.userId, socket.id);
     });
 
-    // 1. Protected Room Join: Validate payload and guard unverified membership
-    socket.on('room:join', (rawPayload) => {
+    // 1. Protected Room Join: Validate payload and join room channel
+    socket.on('room:join', async (rawPayload) => {
       if (isTokenExpired()) {
         handleExpiredSession();
         return;
@@ -220,24 +262,65 @@ export function setupSocketIO(
           return;
         }
 
-        if (!socket.data.user) {
+        const roomId = parseResult.data.roomId;
+        if (!roomId) {
           socket.emit('game:action_rejected', {
             matchId: '',
             actionId: '',
-            code: 'UNAUTHORIZED',
-            message: 'Authentication required to join game rooms',
+            code: 'VALIDATION_ERROR',
+            message: 'roomId is required for socket room:join',
           });
           return;
         }
 
-        // Stage 2 Security Enforcement:
-        // Verified membership check and room concurrency resolution activate in Stage 3.
-        socket.emit('game:action_rejected', {
-          matchId: '',
-          actionId: '',
-          code: 'STAGE_2_PLACEHOLDER',
-          message: `Room membership verification for room ${parseResult.data.roomId} is deferred to Stage 3.`,
-        });
+        if (!roomRepo) {
+          socket.emit('game:action_rejected', {
+            matchId: '',
+            actionId: '',
+            code: 'STAGE_2_PLACEHOLDER',
+            message: `Room membership verification for room ${roomId} is deferred to Stage 3.`,
+          });
+          return;
+        }
+
+        const room = await roomRepo.getRoomById(roomId);
+        if (!room) {
+          socket.emit('game:action_rejected', {
+            matchId: '',
+            actionId: '',
+            code: 'ROOM_NOT_FOUND',
+            message: 'Room not found',
+          });
+          return;
+        }
+
+        // If player is not already in room, attempt joining
+        if (!room.players.some((p) => p.userId === user.userId)) {
+          const joinResult = await roomRepo.joinRoom({
+            roomId,
+            userId: user.userId,
+          });
+          if (!joinResult.success) {
+            socket.emit('game:action_rejected', {
+              matchId: '',
+              actionId: '',
+              code: joinResult.error?.code || 'JOIN_FAILED',
+              message: joinResult.error?.message || 'Failed to join room',
+            });
+            return;
+          }
+        }
+
+        socket.join(`room:${roomId}`);
+        const updated = await roomRepo.getRoomById(roomId);
+        if (updated) {
+          io.to(`room:${roomId}`).emit('room:state_updated', {
+            roomId: updated.id,
+            roomVersion: updated.roomVersion,
+            players: updated.players,
+            status: updated.status,
+          });
+        }
       } catch (err) {
         socket.emit('game:action_rejected', {
           matchId: '',
@@ -248,8 +331,8 @@ export function setupSocketIO(
       }
     });
 
-    // 2. Protected Room Leave: Validate payload
-    socket.on('room:leave', (rawPayload) => {
+    // 2. Protected Room Leave: Validate payload, leave channel and broadcast
+    socket.on('room:leave', async (rawPayload) => {
       if (isTokenExpired()) {
         handleExpiredSession();
         return;
@@ -267,7 +350,23 @@ export function setupSocketIO(
           return;
         }
 
-        socket.leave(`room:${parseResult.data.roomId}`);
+        const roomId = parseResult.data.roomId;
+        socket.leave(`room:${roomId}`);
+
+        if (roomRepo) {
+          const leaveRes = await roomRepo.leaveRoom({
+            roomId,
+            userId: user.userId,
+          });
+          if (leaveRes.success && leaveRes.room) {
+            io.to(`room:${roomId}`).emit('room:state_updated', {
+              roomId: leaveRes.room.id,
+              roomVersion: leaveRes.room.roomVersion,
+              players: leaveRes.room.players,
+              status: leaveRes.room.status,
+            });
+          }
+        }
       } catch (err) {
         socket.emit('game:action_rejected', {
           matchId: '',
@@ -278,8 +377,8 @@ export function setupSocketIO(
       }
     });
 
-    // 3. Matchmaking Queue Join: Validate payload and guard unverified pairing
-    socket.on('matchmaking:queue_join', (rawPayload) => {
+    // 3. Matchmaking Queue Join: Add to queue and trigger ready check if matched
+    socket.on('matchmaking:queue_join', async (rawPayload) => {
       if (isTokenExpired()) {
         handleExpiredSession();
         return;
@@ -297,24 +396,52 @@ export function setupSocketIO(
           return;
         }
 
-        if (!socket.data.user) {
+        const { gameSlug } = parseResult.data;
+
+        if (!matchmakingService) {
           socket.emit('game:action_rejected', {
             matchId: '',
             actionId: '',
-            code: 'UNAUTHORIZED',
-            message: 'Authentication required for matchmaking',
+            code: 'STAGE_2_PLACEHOLDER',
+            message: `Matchmaking queue for game ${gameSlug} is deferred to Stage 3.`,
           });
           return;
         }
 
-        // Stage 2 Security Enforcement:
-        // Redis atomic queue reservations and 5s ready check activate in Stage 3.
-        socket.emit('game:action_rejected', {
-          matchId: '',
-          actionId: '',
-          code: 'STAGE_2_PLACEHOLDER',
-          message: `Matchmaking queue for game ${parseResult.data.gameSlug} is deferred to Stage 3.`,
+        const result = await matchmakingService.joinQueue({
+          userId: user.userId,
+          displayName: user.displayName,
+          gameSlug,
         });
+
+        if (!result.queued) {
+          socket.emit('game:action_rejected', {
+            matchId: '',
+            actionId: '',
+            code: 'QUEUE_REJECTED',
+            message: result.error || 'Failed to join matchmaking queue',
+          });
+          return;
+        }
+
+        // If match found, initiate 5-second ready check for all matched players
+        if (result.match) {
+          const match = result.match;
+          for (const p of match.players) {
+            io.to(`user:${p.userId}`).emit('matchmaking:match_found', {
+              matchId: match.matchId,
+              deadlineMs: match.deadlineMs,
+            });
+            io.to(`user:${p.userId}`).emit('matchmaking:ready_check_state', {
+              matchId: match.matchId,
+              readyPlayers: 0,
+              totalPlayers: match.players.length,
+            });
+          }
+        } else {
+          const status = await matchmakingService.getQueueStatus(gameSlug);
+          socket.emit('matchmaking:queue_status', status);
+        }
       } catch (err) {
         socket.emit('game:action_rejected', {
           matchId: '',
@@ -325,7 +452,183 @@ export function setupSocketIO(
       }
     });
 
-    // 4. Game Action Gateway: Validate action envelope and guard unverified reducers
+    // 4. Matchmaking Queue Leave
+    socket.on('matchmaking:queue_leave', async () => {
+      if (isTokenExpired()) {
+        handleExpiredSession();
+        return;
+      }
+
+      if (!matchmakingService) return;
+
+      try {
+        const leaveRes = await matchmakingService.leaveQueue({ userId: user.userId });
+        if (leaveRes.gameSlug) {
+          const status = await matchmakingService.getQueueStatus(leaveRes.gameSlug);
+          socket.emit('matchmaking:queue_status', status);
+        }
+      } catch (err) {
+        socket.emit('game:action_rejected', {
+          matchId: '',
+          actionId: '',
+          code: 'SERVER_ERROR',
+          message: err instanceof Error ? err.message : 'Error processing matchmaking:queue_leave',
+        });
+      }
+    });
+
+    // 5. Matchmaking Ready Confirm (5-second ready-check response)
+    socket.on('matchmaking:ready_confirm', async (rawPayload) => {
+      if (isTokenExpired()) {
+        handleExpiredSession();
+        return;
+      }
+
+      if (!matchmakingService) return;
+
+      try {
+        const parseResult = readyConfirmSchema.safeParse(rawPayload);
+        if (!parseResult.success) {
+          socket.emit('game:action_rejected', {
+            matchId: '',
+            actionId: '',
+            code: 'VALIDATION_ERROR',
+            message: `Invalid ready_confirm payload: ${parseResult.error.issues.map((i) => i.message).join(', ')}`,
+          });
+          return;
+        }
+
+        const { matchId } = parseResult.data;
+        const confirmRes = await matchmakingService.confirmReady({
+          matchId,
+          userId: user.userId,
+        });
+
+        if (confirmRes.error || !confirmRes.session) {
+          socket.emit('game:action_rejected', {
+            matchId,
+            actionId: '',
+            code: 'CONFIRM_FAILED',
+            message: confirmRes.error || 'Ready confirmation failed',
+          });
+          return;
+        }
+
+        const session = confirmRes.session;
+        const readyCount = session.players.filter((p) => p.confirmed).length;
+
+        // Broadcast current ready check progress
+        for (const p of session.players) {
+          io.to(`user:${p.userId}`).emit('matchmaking:ready_check_state', {
+            matchId,
+            readyPlayers: readyCount,
+            totalPlayers: session.players.length,
+          });
+        }
+
+        // If all players confirmed, create room and transition to ready state
+        if (confirmRes.allReady) {
+          if (roomRepo) {
+            const host = session.players[0]!;
+            const createRes = await roomRepo.createRoom({
+              gameId: '10000000-0000-0000-0000-000000000001',
+              hostUserId: host.userId,
+              visibility: 'PUBLIC',
+              maxPlayers: session.players.length,
+            });
+
+            // Join the other players
+            for (let i = 1; i < session.players.length; i++) {
+              await roomRepo.joinRoom({
+                roomId: createRes.room.id,
+                userId: session.players[i]!.userId,
+              });
+            }
+
+            const finalRoom = await roomRepo.getRoomById(createRes.room.id);
+            if (finalRoom) {
+              for (const p of session.players) {
+                io.to(`user:${p.userId}`).emit('room:state_updated', {
+                  roomId: finalRoom.id,
+                  roomVersion: finalRoom.roomVersion,
+                  players: finalRoom.players,
+                  status: finalRoom.status,
+                });
+              }
+            }
+          }
+        }
+      } catch (err) {
+        socket.emit('game:action_rejected', {
+          matchId: '',
+          actionId: '',
+          code: 'SERVER_ERROR',
+          message: err instanceof Error ? err.message : 'Error processing ready_confirm',
+        });
+      }
+    });
+
+    // 6. Matchmaking Ready Decline
+    socket.on('matchmaking:ready_decline', async (rawPayload) => {
+      if (isTokenExpired()) {
+        handleExpiredSession();
+        return;
+      }
+
+      if (!matchmakingService) return;
+
+      try {
+        const parseResult = readyDeclineSchema.safeParse(rawPayload);
+        if (!parseResult.success) {
+          socket.emit('game:action_rejected', {
+            matchId: '',
+            actionId: '',
+            code: 'VALIDATION_ERROR',
+            message: `Invalid ready_decline payload: ${parseResult.error.issues.map((i) => i.message).join(', ')}`,
+          });
+          return;
+        }
+
+        const { matchId } = parseResult.data;
+        const declineRes = await matchmakingService.declineReady({
+          matchId,
+          userId: user.userId,
+        });
+
+        if (declineRes.session) {
+          for (const p of declineRes.session.players) {
+            io.to(`user:${p.userId}`).emit('matchmaking:ready_check_cancelled', {
+              matchId,
+              reason: 'DECLINED',
+            });
+          }
+        }
+      } catch (err) {
+        socket.emit('game:action_rejected', {
+          matchId: '',
+          actionId: '',
+          code: 'SERVER_ERROR',
+          message: err instanceof Error ? err.message : 'Error processing ready_decline',
+        });
+      }
+    });
+
+    // 7. Match Resync Gateway
+    socket.on('match:resync', (rawPayload) => {
+      if (isTokenExpired()) {
+        handleExpiredSession();
+        return;
+      }
+
+      const p = rawPayload as { matchId?: string; lastKnownVersion?: number };
+      socket.emit('match:resync_state', {
+        matchId: p?.matchId || '',
+        stateVersion: p?.lastKnownVersion || 0,
+        fullState: {},
+      });
+    });
+
+    // 8. Game Action Gateway (Pure game engines deferred to Stages 5 & 6)
     socket.on('game:action', (rawEnvelope) => {
       if (isTokenExpired()) {
         handleExpiredSession();
@@ -344,23 +647,11 @@ export function setupSocketIO(
           return;
         }
 
-        if (!socket.data.user) {
-          socket.emit('game:action_rejected', {
-            matchId: parseResult.data.matchId,
-            actionId: parseResult.data.actionId,
-            code: 'UNAUTHORIZED',
-            message: 'Authentication required to dispatch game actions',
-          });
-          return;
-        }
-
-        // Stage 2 Security Enforcement:
-        // Pure game engines (XO, Ludo, Chess, etc.) activate in Stages 5 & 6.
         socket.emit('game:action_rejected', {
           matchId: parseResult.data.matchId,
           actionId: parseResult.data.actionId,
-          code: 'STAGE_2_PLACEHOLDER',
-          message: 'Game action processing is deferred to Stage 5 engine implementation.',
+          code: 'STAGE_5_DEFERRED',
+          message: 'Pure game engine reducers are deferred to Stages 5 and 6.',
         });
       } catch (err) {
         socket.emit('game:action_rejected', {

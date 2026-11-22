@@ -3,7 +3,11 @@ import { type AddressInfo } from 'node:net';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import jwt from 'jsonwebtoken';
 import { io as ioClient, type Socket as ClientSocket } from 'socket.io-client';
-import { setupSocketIO, createSocketAuthMiddleware, type AuthenticatedSocketData } from './index.js';
+import {
+  setupSocketIO,
+  createSocketAuthMiddleware,
+  type AuthenticatedSocketData,
+} from './index.js';
 
 describe('Socket.IO Payload Validation & Security (Real Server & Client)', () => {
   const jwtSecret = 'a_very_secure_and_long_jwt_secret_key_minimum_32_chars';

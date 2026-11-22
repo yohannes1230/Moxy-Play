@@ -154,6 +154,26 @@
 
 ---
 
+### ADR-015: Two-Tier Multiplayer Architecture (Room Container vs. Match Execution)
+
+- **Category:** Locked Multiplayer Architecture
+- **Decision:** Rooms and Matches are decoupled into two distinct tiers:
+  1. `rooms` table / repository: acts as the persistent social lobby container (host ownership, public/private visibility, 6-character unguessable room code, 32-byte invite token, seat allocation, monotonic `room_version`, and room player status).
+  2. `matches` table: acts as the game engine execution instance (`state_version`, sequence number, turn timeout, pure reducer states).
+- **Rationale:** Allows seamless rematches, spectator support, host transfer, and room persistence without coupling game state versioning to lobby membership.
+- **Specification Reference:** Spec v1.4 §6.5, §10.6, §11.1
+
+---
+
+### ADR-016: Server-Authoritative 5-Second Matchmaking Ready Check & Requeue Priority
+
+- **Category:** Locked Matchmaking & Real-Time Architecture
+- **Decision:** When matching players from game queues (`matchmaking:queue:${gameSlug}`), the server initiates an authoritative 5-second ready-check window (`READY_CHECK_DURATION_MS = 5000`). If all players confirm, the match transitions to READY. If any player declines or times out, the check is cancelled immediately; players who confirmed are placed at the front of the queue, while the decliner/timed-out player is removed. Disconnected sockets enter a 60-second grace period (`GRACE_PERIOD_MS = 60000`) before forfeiture or ejection.
+- **Rationale:** Prevents AFK players from stalling games, guarantees immediate requeue for active players, and tolerates transient mobile network interruptions.
+- **Specification Reference:** Spec v1.4 §10.6A, §12.2
+
+---
+
 ## 2. Proposed Architectural Enhancements (Pending Staged Approval)
 
 _The following items are proposals for future phases. They are NOT active requirements for the MVP launch._

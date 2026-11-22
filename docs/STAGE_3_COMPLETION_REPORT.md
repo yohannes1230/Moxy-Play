@@ -65,15 +65,15 @@ This report delivers the certified and hardened completion of **Stage 3 — Auth
 
 Live constraint verification was executed in `packages/shared/scripts/verify-postgres16.mjs` and `packages/shared/src/db/schema.integration.test.ts`:
 
-| Constraint / Check | Verification Detail | Result |
-| :--- | :--- | :---: |
-| **Constraint 1 (Actor Integrity: PLAYER)** | Rejects PLAYER event with NULL `actor_user_id` (`chk_actor_integrity`) | ✅ PASS |
-| **Constraint 2 (Actor Integrity: SYSTEM)** | Rejects SYSTEM event with non-NULL `actor_user_id` (`chk_actor_integrity`) | ✅ PASS |
-| **Constraint 3 (Sequence Uniqueness)** | Rejects duplicate sequence number for same match (`uq_match_sequence`) | ✅ PASS |
-| **Constraint 4 (Foreign Key Integrity)** | Rejects invalid `match_id` (SQLSTATE `23503`) | ✅ PASS |
-| **Constraint 5 (Action Idempotency)** | Rejects duplicate `action_id` on same match (`uq_match_action`) | ✅ PASS |
-| **Constraint 6 (Trigger Updated At)** | Increments `updated_at` on row mutation via `trg_users_updated_at` | ✅ PASS |
-| **Constraint 7 (Referral Expiration & Hash)** | Rejects NULL `expires_at` (SQLSTATE `23502`) and duplicate hash (SQLSTATE `23505`) | ✅ PASS |
+| Constraint / Check                                | Verification Detail                                                                                                                                                     | Result  |
+| :------------------------------------------------ | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :-----: |
+| **Constraint 1 (Actor Integrity: PLAYER)**        | Rejects PLAYER event with NULL `actor_user_id` (`chk_actor_integrity`)                                                                                                  | ✅ PASS |
+| **Constraint 2 (Actor Integrity: SYSTEM)**        | Rejects SYSTEM event with non-NULL `actor_user_id` (`chk_actor_integrity`)                                                                                              | ✅ PASS |
+| **Constraint 3 (Sequence Uniqueness)**            | Rejects duplicate sequence number for same match (`uq_match_sequence`)                                                                                                  | ✅ PASS |
+| **Constraint 4 (Foreign Key Integrity)**          | Rejects invalid `match_id` (SQLSTATE `23503`)                                                                                                                           | ✅ PASS |
+| **Constraint 5 (Action Idempotency)**             | Rejects duplicate `action_id` on same match (`uq_match_action`)                                                                                                         | ✅ PASS |
+| **Constraint 6 (Trigger Updated At)**             | Increments `updated_at` on row mutation via `trg_users_updated_at`                                                                                                      | ✅ PASS |
+| **Constraint 7 (Referral Expiration & Hash)**     | Rejects NULL `expires_at` (SQLSTATE `23502`) and duplicate hash (SQLSTATE `23505`)                                                                                      | ✅ PASS |
 | **Constraint 8 (Player Bootstrap & Concurrency)** | Verifies atomic upsert, unique Telegram ID (SQLSTATE `23505`), display-name preservation, dual consent transaction, 30-day deletion schedule, and deletion cancellation | ✅ PASS |
 
 ---
@@ -82,26 +82,26 @@ Live constraint verification was executed in `packages/shared/scripts/verify-pos
 
 All 10 workspace packages and applications pass full monorepo verification:
 
-| Check / Tool | Target | Result | Notes |
-| :--- | :--- | :---: | :--- |
-| **Clean Install** | `pnpm install --frozen-lockfile` | ✅ PASS | Lockfile unchanged, 0 errors |
-| **Code Formatting** | `pnpm format` (`prettier --check`) | ✅ PASS | 100% compliance across all source files |
-| **Code Linting** | `pnpm lint` (`eslint`) | ✅ PASS | 0 errors, 0 warnings across monorepo |
-| **Static Typecheck** | `pnpm typecheck` (`tsc --noEmit`) | ✅ PASS | 10/10 workspace projects passing strict TypeScript |
-| **Unit & Integration Tests** | `pnpm test` (`vitest run`) | ✅ PASS | **133 passed \| 8 skipped \| 0 failed across 16 test files** |
-| **Monorepo Build** | `pnpm build` | ✅ PASS | 10/10 projects built successfully (including Vite production web build: 252.93 kB js, 21.29 kB css) |
-| **Secret Scan** | `pnpm security:scan` | ✅ PASS | 0 secrets found across 122 files and full Git history (5 commits) |
+| Check / Tool                 | Target                             | Result  | Notes                                                                                               |
+| :--------------------------- | :--------------------------------- | :-----: | :-------------------------------------------------------------------------------------------------- |
+| **Clean Install**            | `pnpm install --frozen-lockfile`   | ✅ PASS | Lockfile unchanged, 0 errors                                                                        |
+| **Code Formatting**          | `pnpm format` (`prettier --check`) | ✅ PASS | 100% compliance across all source files                                                             |
+| **Code Linting**             | `pnpm lint` (`eslint`)             | ✅ PASS | 0 errors, 0 warnings across monorepo                                                                |
+| **Static Typecheck**         | `pnpm typecheck` (`tsc --noEmit`)  | ✅ PASS | 10/10 workspace projects passing strict TypeScript                                                  |
+| **Unit & Integration Tests** | `pnpm test` (`vitest run`)         | ✅ PASS | **133 passed \| 8 skipped \| 0 failed across 16 test files**                                        |
+| **Monorepo Build**           | `pnpm build`                       | ✅ PASS | 10/10 projects built successfully (including Vite production web build: 252.93 kB js, 21.29 kB css) |
+| **Secret Scan**              | `pnpm security:scan`               | ✅ PASS | 0 secrets found across 122 files and full Git history (5 commits)                                   |
 
 ---
 
 ## 4. Risk-Based Issue Register (Adaptive Protocol)
 
-| Issue ID | Description | Severity | Affected Component | Blocks Current Stage? | Resolution Path | Status |
-| :--- | :--- | :---: | :--- | :---: | :--- | :---: |
-| **ISSUE-001** | Host Gitleaks binary not on Windows PATH | Level 2 (Non-blocking) | Security Scan | No | Host note; validated in CI | `DOCUMENTED` |
-| **ISSUE-002** | Live Redis integration verification for BullMQ | Level 1 (High Priority) | Multiplayer/Worker | No | Scheduled for Stage 4 | `SCHEDULED_STAGE_4` |
-| **ISSUE-003** | Final legal terms and privacy agreement prose | Level 2 (Non-blocking) | Onboarding UI | No | Owner decision boundary; draft placeholder active | `DOCUMENTED` |
-| **ISSUE-004** | Room lifecycle, presence, and matchmaking engines | Level 1 (Core Focus) | Multiplayer API | No | Actively being implemented in Stage 4 | `IN_PROGRESS` |
+| Issue ID      | Description                                       |        Severity         | Affected Component | Blocks Current Stage? | Resolution Path                                   |       Status        |
+| :------------ | :------------------------------------------------ | :---------------------: | :----------------- | :-------------------: | :------------------------------------------------ | :-----------------: |
+| **ISSUE-001** | Host Gitleaks binary not on Windows PATH          | Level 2 (Non-blocking)  | Security Scan      |          No           | Host note; validated in CI                        |    `DOCUMENTED`     |
+| **ISSUE-002** | Live Redis integration verification for BullMQ    | Level 1 (High Priority) | Multiplayer/Worker |          No           | Scheduled for Stage 4                             | `SCHEDULED_STAGE_4` |
+| **ISSUE-003** | Final legal terms and privacy agreement prose     | Level 2 (Non-blocking)  | Onboarding UI      |          No           | Owner decision boundary; draft placeholder active |    `DOCUMENTED`     |
+| **ISSUE-004** | Room lifecycle, presence, and matchmaking engines |  Level 1 (Core Focus)   | Multiplayer API    |          No           | Actively being implemented in Stage 4             |    `IN_PROGRESS`    |
 
 ---
 

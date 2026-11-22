@@ -4,17 +4,26 @@ import sensible from '@fastify/sensible';
 import { loadEnv } from '@moxy-play/config';
 import {
   type IPlayerRepository,
+  type IRoomRepository,
   PostgresPlayerRepository,
   InMemoryPlayerRepository,
+  PostgresRoomRepository,
+  InMemoryRoomRepository,
 } from '@moxy-play/shared';
 import { healthRoutes } from './routes/health.js';
 import { authRoutes } from './routes/auth.js';
 import { playerRoutes, lobbyRoutes } from './routes/players.js';
+import { roomRoutes } from './routes/rooms.js';
 import { createAuthHooks } from './middleware/auth.js';
 import { setupSocketIO } from './socket/index.js';
+import { type IMatchmakingService, InMemoryMatchmakingService } from './services/matchmaking.js';
+import { type IPresenceService, InMemoryPresenceService } from './services/presence.js';
 
 export interface BuildServerOptions {
   playerRepo?: IPlayerRepository;
+  roomRepo?: IRoomRepository;
+  matchmakingService?: IMatchmakingService;
+  presenceService?: IPresenceService;
 }
 
 export async function buildServer(options: BuildServerOptions = {}) {
@@ -28,14 +37,25 @@ export async function buildServer(options: BuildServerOptions = {}) {
 
   await app.register(sensible);
 
-  // Initialize Player Repository
+  // Initialize Repositories and Services
   const playerRepo =
     options.playerRepo ||
     (env.DATABASE_URL
       ? new PostgresPlayerRepository(env.DATABASE_URL)
       : new InMemoryPlayerRepository());
 
+  const roomRepo =
+    options.roomRepo ||
+    (env.DATABASE_URL
+      ? new PostgresRoomRepository(env.DATABASE_URL)
+      : new InMemoryRoomRepository());
+
+  const matchmakingService = options.matchmakingService || new InMemoryMatchmakingService();
+
+  const presenceService = options.presenceService || new InMemoryPresenceService();
+
   app.decorate('playerRepo', playerRepo);
+  app.decorate('roomRepo', roomRepo);
 
   // Attach Authentication and Authorization Hooks
   const { authenticate, requireActivePlayer } = createAuthHooks({
@@ -64,9 +84,15 @@ export async function buildServer(options: BuildServerOptions = {}) {
   await app.register(authRoutes, { prefix: '/api/v1/auth' });
   await app.register(playerRoutes, { prefix: '/api/v1/players' });
   await app.register(lobbyRoutes, { prefix: '/api/v1/lobby' });
+  await app.register(roomRoutes, { prefix: '/api/v1/rooms' });
 
-  // Attach Socket.IO with hardened CORS origin and server-authoritative playerRepo
-  const io = setupSocketIO(app.server, env.CORS_ORIGIN, playerRepo);
+  // Attach Socket.IO with hardened CORS origin, playerRepo, roomRepo, and matchmaking
+  const io = setupSocketIO(app.server, env.CORS_ORIGIN, {
+    playerRepo,
+    roomRepo,
+    matchmakingService,
+    presenceService,
+  });
 
   return { app, io };
 }

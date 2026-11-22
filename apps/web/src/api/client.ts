@@ -71,6 +71,47 @@ export interface LobbyResponse {
   };
 }
 
+export interface RoomPlayerDto {
+  roomId: string;
+  userId: string;
+  displayName: string;
+  telegramUsername: string | null;
+  avatarUrl: string | null;
+  seat: number;
+  status: string;
+  joinedAt: string;
+  leftAt: string | null;
+}
+
+export interface RoomDto {
+  id: string;
+  gameId: string;
+  hostUserId: string;
+  status: 'WAITING' | 'READY' | 'IN_PROGRESS' | 'COMPLETED' | 'CANCELLED' | 'EXPIRED';
+  visibility: 'PUBLIC' | 'PRIVATE';
+  maxPlayers: number;
+  roomVersion: number;
+  expiresAt: string;
+  createdAt: string;
+  startedAt?: string | null;
+  endedAt?: string | null;
+  gameSlug: string;
+  gameName: string;
+  players: RoomPlayerDto[];
+}
+
+export interface CreateRoomResponse {
+  room: RoomDto;
+  roomCode: string;
+  inviteToken: string;
+}
+
+export interface JoinRoomResponse {
+  success: boolean;
+  seat?: number;
+  room?: RoomDto;
+}
+
 const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:3000/api/v1';
 
 export async function loginWithTelegram(initData: string): Promise<AuthResponse> {
@@ -191,6 +232,119 @@ export async function cancelAccountDeletion(
   if (!res.ok) {
     const errorJson = await res.json().catch(() => ({}));
     throw new Error(errorJson?.error?.message || `Failed to cancel deletion (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function createRoom(
+  token: string,
+  data: {
+    gameSlug: string;
+    visibility?: 'PUBLIC' | 'PRIVATE';
+    maxPlayers?: number;
+    durationMinutes?: number;
+  }
+): Promise<CreateRoomResponse> {
+  const res = await fetch(`${API_BASE}/rooms`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(data),
+  });
+  if (!res.ok) {
+    const errorJson = await res.json().catch(() => ({}));
+    throw new Error(errorJson?.error?.message || `Failed to create room (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function listPublicRooms(
+  token: string,
+  gameSlug?: string
+): Promise<{ rooms: RoomDto[] }> {
+  const query = gameSlug ? `?gameSlug=${encodeURIComponent(gameSlug)}` : '';
+  const res = await fetch(`${API_BASE}/rooms/public${query}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) {
+    const errorJson = await res.json().catch(() => ({}));
+    throw new Error(errorJson?.error?.message || `Failed to list public rooms (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function getRoom(token: string, roomId: string): Promise<{ room: RoomDto }> {
+  const res = await fetch(`${API_BASE}/rooms/${roomId}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) {
+    const errorJson = await res.json().catch(() => ({}));
+    throw new Error(errorJson?.error?.message || `Failed to get room (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function joinRoom(
+  token: string,
+  data: { roomId?: string; roomCode?: string; inviteToken?: string }
+): Promise<JoinRoomResponse> {
+  const res = await fetch(`${API_BASE}/rooms/join`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(data),
+  });
+  if (!res.ok) {
+    const errorJson = await res.json().catch(() => ({}));
+    throw new Error(errorJson?.error?.message || `Failed to join room (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function leaveRoom(
+  token: string,
+  roomId: string
+): Promise<{ success: boolean; room?: RoomDto }> {
+  const res = await fetch(`${API_BASE}/rooms/${roomId}/leave`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) {
+    const errorJson = await res.json().catch(() => ({}));
+    throw new Error(errorJson?.error?.message || `Failed to leave room (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function cancelRoom(
+  token: string,
+  roomId: string
+): Promise<{ success: boolean; room?: RoomDto }> {
+  const res = await fetch(`${API_BASE}/rooms/${roomId}/cancel`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) {
+    const errorJson = await res.json().catch(() => ({}));
+    throw new Error(errorJson?.error?.message || `Failed to cancel room (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function resolveInviteToken(
+  token: string,
+  inviteToken: string
+): Promise<{ room: RoomDto }> {
+  const res = await fetch(`${API_BASE}/rooms/invite/${inviteToken}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) {
+    const errorJson = await res.json().catch(() => ({}));
+    throw new Error(errorJson?.error?.message || `Failed to resolve invite token (${res.status})`);
   }
   return res.json();
 }

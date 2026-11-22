@@ -5,4 +5,5 @@ export * from './db/schema.js';
 export * from './db/migrate.js';
 export * from './db/utils.js';
 export * from './db/players.js';
+export * from './db/rooms.js';
 export * from './referrals/tokens.js';

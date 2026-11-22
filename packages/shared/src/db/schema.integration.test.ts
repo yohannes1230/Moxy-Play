@@ -454,4 +454,88 @@ describe('PostgreSQL Constraint Enforcement (Integration Tests)', () => {
     await sql`DELETE FROM user_consents WHERE user_id IN (${created.id}, ${resA.player.id})`;
     await sql`DELETE FROM users WHERE id IN (${created.id}, ${resA.player.id})`;
   });
+
+  it('Constraint 9: Room management, atomic seat allocation, versioning, capacity limit, and host cancellation', async (ctx) => {
+    if (!isConnected || !sql) {
+      ctx.skip();
+      return;
+    }
+
+    const { PostgresRoomRepository } = await import('../db/rooms.js');
+    const roomRepo = new PostgresRoomRepository(sql);
+
+    const hostUserId = '11111111-1111-4111-8111-111111111111';
+    const player2UserId = '22222222-2222-4222-8222-222222222222';
+    const player3UserId = '33333333-3333-4333-8333-333333333333';
+
+    // Ensure test users exist
+    await sql`
+      INSERT INTO users (id, telegram_user_id, display_name, status)
+      VALUES 
+        (${player2UserId}, 99990002, 'Player 2', 'ACTIVE'),
+        (${player3UserId}, 99990003, 'Player 3', 'ACTIVE')
+      ON CONFLICT (id) DO NOTHING;
+    `;
+
+    // 1. Create Room
+    const createResult = await roomRepo.createRoom({
+      gameId: testGameId,
+      hostUserId: hostUserId,
+      visibility: 'PUBLIC',
+      maxPlayers: 2,
+    });
+
+    expect(createResult.room).toBeDefined();
+    expect(createResult.room.status).toBe('WAITING');
+    expect(createResult.room.roomVersion).toBe(0);
+    expect(createResult.roomCode).toHaveLength(6);
+    expect(createResult.inviteToken).toHaveLength(64);
+    expect(createResult.room.players).toHaveLength(1);
+    expect(createResult.room.players[0]?.seat).toBe(0);
+
+    const testCreatedRoomId = createResult.room.id;
+
+    // 2. Player 2 joins room -> seat 1 allocated, room reaches capacity (2/2) -> transitions to READY
+    const join2 = await roomRepo.joinRoom({
+      roomId: testCreatedRoomId,
+      userId: player2UserId,
+    });
+
+    expect(join2.success).toBe(true);
+    expect(join2.seat).toBe(1);
+    expect(join2.room?.status).toBe('READY');
+    expect(join2.room?.roomVersion).toBe(1);
+    expect(join2.room?.players).toHaveLength(2);
+
+    // 3. Player 3 attempts to join full room -> rejected with ROOM_NOT_JOINABLE
+    const join3 = await roomRepo.joinRoom({
+      roomId: testCreatedRoomId,
+      userId: player3UserId,
+    });
+    expect(join3.success).toBe(false);
+    expect(join3.error?.code).toBe('ROOM_NOT_JOINABLE');
+
+    // 4. Player 2 leaves room -> status drops back to WAITING, version increments
+    const leave2 = await roomRepo.leaveRoom({
+      roomId: testCreatedRoomId,
+      userId: player2UserId,
+    });
+    expect(leave2.success).toBe(true);
+    expect(leave2.room?.status).toBe('WAITING');
+    expect(leave2.room?.roomVersion).toBe(2);
+
+    // 5. Host cancels room -> status transitions to CANCELLED, version increments
+    const cancelResult = await roomRepo.cancelRoom({
+      roomId: testCreatedRoomId,
+      hostUserId: hostUserId,
+    });
+    expect(cancelResult.success).toBe(true);
+    expect(cancelResult.room?.status).toBe('CANCELLED');
+    expect(cancelResult.room?.roomVersion).toBe(3);
+
+    // Clean up
+    await sql`DELETE FROM room_players WHERE room_id = ${testCreatedRoomId}`;
+    await sql`DELETE FROM rooms WHERE id = ${testCreatedRoomId}`;
+    await sql`DELETE FROM users WHERE id IN (${player2UserId}, ${player3UserId})`;
+  });
 });

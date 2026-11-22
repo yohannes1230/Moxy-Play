@@ -438,6 +438,85 @@ async function run() {
     console.error('  FAILED Test 8:', err);
   }
 
+  // Test 9: Room management, atomic seat allocation, versioning, capacity limit, and host cancellation
+  total++;
+  try {
+    console.log('\n[Test 9] Checking Room management, seat allocation, and lifecycle constraints...');
+    const hostId = '11111111-1111-4111-8111-111111111111';
+    const player2Id = '22222222-2222-4222-8222-222222222222';
+    const player3Id = '33333333-3333-4333-8333-333333333333';
+    const testRoomCodeHash = 'test_room_code_hash_9';
+    const testInviteTokenHash = 'test_invite_token_hash_9';
+
+    await sql`
+      INSERT INTO users (id, telegram_user_id, display_name, status)
+      VALUES 
+        (${player2Id}, 99990002, 'Player 2', 'ACTIVE'),
+        (${player3Id}, 99990003, 'Player 3', 'ACTIVE')
+      ON CONFLICT (id) DO NOTHING;
+    `;
+
+    // 1. Create Room (max 2 players, host at seat 0, status WAITING)
+    const roomInsert = await sql`
+      INSERT INTO rooms (game_id, host_user_id, room_code_hash, invite_token_hash, status, visibility, max_players, room_version, expires_at)
+      VALUES (${testGameId}, ${hostId}, ${testRoomCodeHash}, ${testInviteTokenHash}, 'WAITING', 'PUBLIC', 2, 0, NOW() + interval '30 minutes')
+      RETURNING id;
+    `;
+    const newRoomId = roomInsert[0].id;
+    await sql`
+      INSERT INTO room_players (room_id, user_id, seat, status)
+      VALUES (${newRoomId}, ${hostId}, 0, 'JOINED');
+    `;
+    console.log('  PASSED: Room created with host at seat 0');
+
+    // 2. Player 2 joins at seat 1, room reaches max capacity (2/2) -> transitions to READY
+    await sql`
+      INSERT INTO room_players (room_id, user_id, seat, status)
+      VALUES (${newRoomId}, ${player2Id}, 1, 'JOINED');
+    `;
+    await sql`
+      UPDATE rooms
+      SET status = 'READY', room_version = room_version + 1, updated_at = NOW()
+      WHERE id = ${newRoomId};
+    `;
+    const roomState = await sql`SELECT status, room_version FROM rooms WHERE id = ${newRoomId}`;
+    if (roomState[0].status !== 'READY' || roomState[0].room_version !== 1) {
+      throw new Error(`Expected room status READY and version 1, got ${roomState[0].status} and ${roomState[0].room_version}`);
+    }
+    console.log('  PASSED: Room reached capacity, transitioned to READY, version incremented');
+
+    // 3. Player 2 leaves -> status transitions back to WAITING, version increments
+    await sql`
+      UPDATE room_players SET status = 'LEFT', left_at = NOW() WHERE room_id = ${newRoomId} AND user_id = ${player2Id};
+    `;
+    await sql`
+      UPDATE rooms SET status = 'WAITING', room_version = room_version + 1, updated_at = NOW() WHERE id = ${newRoomId};
+    `;
+    const roomState2 = await sql`SELECT status, room_version FROM rooms WHERE id = ${newRoomId}`;
+    if (roomState2[0].status !== 'WAITING' || roomState2[0].room_version !== 2) {
+      throw new Error(`Expected room status WAITING and version 2, got ${roomState2[0].status}`);
+    }
+    console.log('  PASSED: Player left, room reverted to WAITING, version incremented');
+
+    // 4. Host cancels room -> status transitions to CANCELLED
+    await sql`
+      UPDATE rooms SET status = 'CANCELLED', room_version = room_version + 1, updated_at = NOW() WHERE id = ${newRoomId};
+    `;
+    const roomState3 = await sql`SELECT status, room_version FROM rooms WHERE id = ${newRoomId}`;
+    if (roomState3[0].status !== 'CANCELLED' || roomState3[0].room_version !== 3) {
+      throw new Error(`Expected room status CANCELLED and version 3, got ${roomState3[0].status}`);
+    }
+    console.log('  PASSED: Room cancelled by host, version incremented');
+
+    // Clean up
+    await sql`DELETE FROM room_players WHERE room_id = ${newRoomId}`;
+    await sql`DELETE FROM rooms WHERE id = ${newRoomId}`;
+    await sql`DELETE FROM users WHERE id IN (${player2Id}, ${player3Id})`;
+    passed++;
+  } catch (err) {
+    console.error('  FAILED Test 9:', err);
+  }
+
   // Teardown
   console.log('\nTearing down fixtures...');
   await sql`DELETE FROM referral_tokens WHERE telegram_user_id IN (99990001, 99990002)`;

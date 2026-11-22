@@ -15,6 +15,10 @@ export const readyConfirmSchema = z.object({
   matchId: z.string().uuid(),
 });
 
+export const readyDeclineSchema = z.object({
+  matchId: z.string().uuid(),
+});
+
 export const matchResyncSchema = z.object({
   matchId: z.string().uuid(),
   lastKnownVersion: z.number().int().nonnegative(),
