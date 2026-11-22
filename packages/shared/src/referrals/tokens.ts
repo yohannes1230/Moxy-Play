@@ -14,14 +14,14 @@ export interface ReferralTokenRecord {
   readonly telegramUserId: number;
   readonly tokenHash: string;
   readonly createdAt: Date;
-  readonly expiresAt: Date | null;
+  readonly expiresAt: Date;
 }
 
 export interface IReferralTokenRepository {
   createToken(
     telegramUserId: number,
     expiresInSeconds?: number
-  ): Promise<{ token: string; tokenHash: string; expiresAt: Date | null }>;
+  ): Promise<{ token: string; tokenHash: string; expiresAt: Date }>;
   lookupToken(token: string): Promise<ReferralTokenRecord | null>;
   close?(): Promise<void>;
 }
@@ -48,6 +48,7 @@ export function hashReferralToken(token: string): string {
  * PostgreSQL-backed referral token repository.
  * Persists token hash and telegram user id mapping in `referral_tokens` table.
  * Plaintext token is NEVER saved to the database.
+ * Mandatory expiration timestamp is enforced on every token record.
  */
 export class PostgresReferralTokenRepository implements IReferralTokenRepository {
   private readonly client: postgres.Sql;
@@ -75,12 +76,13 @@ export class PostgresReferralTokenRepository implements IReferralTokenRepository
   public async createToken(
     telegramUserId: number,
     expiresInSeconds = 30 * 24 * 3600 // default 30 days
-  ): Promise<{ token: string; tokenHash: string; expiresAt: Date | null }> {
+  ): Promise<{ token: string; tokenHash: string; expiresAt: Date }> {
     const { token, tokenHash } = generateReferralToken();
-    const expiresAt =
-      expiresInSeconds !== undefined && expiresInSeconds !== null
-        ? new Date(Date.now() + expiresInSeconds * 1000)
-        : null;
+    const duration =
+      typeof expiresInSeconds === 'number' && Number.isFinite(expiresInSeconds)
+        ? expiresInSeconds
+        : 30 * 24 * 3600;
+    const expiresAt = new Date(Date.now() + duration * 1000);
 
     await this.db.insert(referralTokens).values({
       telegramUserId,
@@ -109,8 +111,9 @@ export class PostgresReferralTokenRepository implements IReferralTokenRepository
       return null;
     }
 
-    if (record.expiresAt && record.expiresAt.getTime() <= Date.now()) {
-      return null; // Expired
+    // Mandatory expiration check: Reject tokens without expiration or expired tokens
+    if (!record.expiresAt || record.expiresAt.getTime() <= Date.now()) {
+      return null;
     }
 
     return {
@@ -138,12 +141,14 @@ export class InMemoryReferralTokenRepository implements IReferralTokenRepository
   public async createToken(
     telegramUserId: number,
     expiresInSeconds = 30 * 24 * 3600
-  ): Promise<{ token: string; tokenHash: string; expiresAt: Date | null }> {
+  ): Promise<{ token: string; tokenHash: string; expiresAt: Date }> {
     const { token, tokenHash } = generateReferralToken();
-    const expiresAt =
-      expiresInSeconds !== undefined && expiresInSeconds !== null
-        ? new Date(Date.now() + expiresInSeconds * 1000)
-        : null;
+    const duration =
+      typeof expiresInSeconds === 'number' && Number.isFinite(expiresInSeconds)
+        ? expiresInSeconds
+        : 30 * 24 * 3600;
+    const expiresAt = new Date(Date.now() + duration * 1000);
+
     const record: ReferralTokenRecord = {
       id: crypto.randomUUID(),
       telegramUserId,
@@ -159,7 +164,7 @@ export class InMemoryReferralTokenRepository implements IReferralTokenRepository
     const tokenHash = hashReferralToken(token);
     const record = this.records.get(tokenHash);
     if (!record) return null;
-    if (record.expiresAt && record.expiresAt.getTime() <= Date.now()) {
+    if (!record.expiresAt || record.expiresAt.getTime() <= Date.now()) {
       return null;
     }
     return record;

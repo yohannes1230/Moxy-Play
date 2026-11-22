@@ -268,40 +268,76 @@ describe('PostgreSQL Constraint Enforcement (Integration Tests)', () => {
     expect(afterTimestamp).toBeGreaterThan(beforeTimestamp);
   });
 
-  it('Constraint 7: Referral tokens persistence, hash uniqueness (23505), and PostgresReferralTokenRepository', async (ctx) => {
+  it('Constraint 7: Referral tokens persistence, mandatory expiration (23502), hash uniqueness (23505), and cross-client durability', async (ctx) => {
     if (!isConnected || !sql) {
       ctx.skip();
       return;
     }
 
-    const repo1 = new PostgresReferralTokenRepository(sql);
     const telegramUserId = 99990001;
 
-    // Create a new referral token
+    // 1. Create token using client instance sql1
+    const sql1 = postgres(dbUrl, { connect_timeout: 2, max: 1 });
+    const repo1 = new PostgresReferralTokenRepository(sql1);
     const { token, tokenHash, expiresAt } = await repo1.createToken(telegramUserId, 3600);
     expect(token).toBeDefined();
     expect(tokenHash).toHaveLength(64);
     expect(expiresAt).toBeInstanceOf(Date);
+    expect(expiresAt.getTime()).toBeGreaterThan(Date.now());
 
-    // Verify plaintext token is NOT stored in the database
-    const directDbRows = await sql`SELECT * FROM referral_tokens WHERE token_hash = ${tokenHash}`;
+    // 2. Close sql1 completely to verify persistence across independent client instances
+    await sql1.end({ timeout: 1 });
+
+    // 3. Connect separate client instance sql2 and verify token durability
+    const sql2 = postgres(dbUrl, { connect_timeout: 2, max: 1 });
+    const repo2 = new PostgresReferralTokenRepository(sql2);
+
+    // Verify plaintext token is NOT stored anywhere in the database
+    const directDbRows = await sql2`SELECT * FROM referral_tokens WHERE token_hash = ${tokenHash}`;
     expect(directDbRows.length).toBe(1);
     const row = directDbRows[0];
     if (!row) throw new Error('Expected referral token row');
     expect(row.token_hash).toBe(tokenHash);
+    expect(row.expires_at).toBeInstanceOf(Date);
     expect(JSON.stringify(row)).not.toContain(token);
 
-    // Verify lookup via fresh repo instance (simulating process restart)
-    const repo2 = new PostgresReferralTokenRepository(sql);
+    // Verify lookup via repo2 succeeds with matching fields and future expiresAt
     const lookedUp = await repo2.lookupToken(token);
     expect(lookedUp).not.toBeNull();
     expect(lookedUp?.telegramUserId).toBe(telegramUserId);
     expect(lookedUp?.tokenHash).toBe(tokenHash);
+    expect(lookedUp?.expiresAt).toBeInstanceOf(Date);
+    expect(lookedUp?.expiresAt.getTime()).toBeGreaterThan(Date.now());
 
-    // Verify duplicate token_hash rejection (SQLSTATE 23505)
+    // 4. Test that expired tokens cannot be retrieved via lookupToken()
+    const expiredTokenHash = '1111111111111111111111111111111111111111111111111111111111111111';
+    await sql2`
+      INSERT INTO referral_tokens (telegram_user_id, token_hash, expires_at)
+      VALUES (${telegramUserId}, ${expiredTokenHash}, now() - interval '1 hour');
+    `;
+    const { token: expiredTokenPlaintext, tokenHash: computedExpiredHash } =
+      await repo2.createToken(telegramUserId, -60);
+    const expiredLookup = await repo2.lookupToken(expiredTokenPlaintext);
+    expect(expiredLookup).toBeNull();
+
+    // 5. Verify mandatory expires_at column: inserting NULL throws SQLSTATE 23502 (not_null_violation)
+    let nullExpiryError: { code?: string; column_name?: string; message: string } | undefined;
+    try {
+      await sql2`
+        INSERT INTO referral_tokens (telegram_user_id, token_hash, expires_at)
+        VALUES (99990002, '2222222222222222222222222222222222222222222222222222222222222222', NULL);
+      `;
+    } catch (err) {
+      nullExpiryError = err as { code?: string; column_name?: string; message: string };
+    }
+    expect(nullExpiryError).toBeDefined();
+    expect(nullExpiryError?.code).toBe('23502'); // SQLSTATE 23502: not_null_violation
+    expect(nullExpiryError?.message).toContain('expires_at');
+
+    // 6. Verify duplicate token_hash rejection (SQLSTATE 23505: unique_violation)
     let dupError: { code?: string; constraint_name?: string; message: string } | undefined;
     try {
-      await sql`
+      await sql2`
         INSERT INTO referral_tokens (telegram_user_id, token_hash, expires_at)
         VALUES (99990002, ${tokenHash}, now() + interval '30 days');
       `;
@@ -314,7 +350,8 @@ describe('PostgreSQL Constraint Enforcement (Integration Tests)', () => {
       'referral_tokens_token_hash_unique'
     );
 
-    // Clean up test token
-    await sql`DELETE FROM referral_tokens WHERE token_hash = ${tokenHash}`;
+    // Clean up test tokens and close sql2
+    await sql2`DELETE FROM referral_tokens WHERE token_hash IN (${tokenHash}, ${expiredTokenHash}, ${computedExpiredHash})`;
+    await sql2.end({ timeout: 1 });
   });
 });

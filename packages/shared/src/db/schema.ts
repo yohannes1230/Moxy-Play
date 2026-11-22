@@ -433,7 +433,7 @@ export const referralTokens = pgTable(
     telegramUserId: bigint('telegram_user_id', { mode: 'number' }).notNull(),
     tokenHash: text('token_hash').unique().notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-    expiresAt: timestamp('expires_at', { withTimezone: true }),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
   },
   (table) => [
     index('idx_referral_tokens_telegram_user').on(table.telegramUserId),

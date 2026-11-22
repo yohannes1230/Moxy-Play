@@ -239,32 +239,57 @@ async function run() {
     console.error('  FAILED Test 6:', err);
   }
 
-  // Test 7: Referral Token Persistence, Plaintext Exclusion, and Hash Uniqueness
+  // Test 7: Referral Token Persistence, Mandatory Expiration (23502), Hash Uniqueness (23505), and Client Durability
   total++;
   try {
-    console.log('\n[Test 7] Checking Referral Token persistence and hash uniqueness (referral_tokens_token_hash_unique)...');
+    console.log('\n[Test 7] Checking Referral Token persistence, mandatory expiration (23502), and hash uniqueness (23505)...');
     const sampleTokenHash = 'abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789';
     const telegramUserId = 99990001;
 
     await sql`DELETE FROM referral_tokens WHERE telegram_user_id IN (${telegramUserId}, 99990002)`;
 
-    // Insert valid token record
-    await sql`
+    // 1. Insert valid token record using sql1
+    const sql1 = postgres(dbUrl, { connect_timeout: 5, max: 1 });
+    await sql1`
       INSERT INTO referral_tokens (telegram_user_id, token_hash, expires_at)
       VALUES (${telegramUserId}, ${sampleTokenHash}, now() + interval '30 days');
     `;
+    await sql1.end({ timeout: 1 });
+    console.log('  PASSED: Referral token inserted via sql1 and connection closed');
 
-    // Verify record exists and only hash is stored
-    const tokenRows = await sql`SELECT id, telegram_user_id, token_hash, created_at, expires_at FROM referral_tokens WHERE token_hash = ${sampleTokenHash}`;
+    // 2. Connect separate client instance sql2 and verify token durability
+    const sql2 = postgres(dbUrl, { connect_timeout: 5, max: 1 });
+    const tokenRows = await sql2`SELECT id, telegram_user_id, token_hash, created_at, expires_at FROM referral_tokens WHERE token_hash = ${sampleTokenHash}`;
     if (tokenRows.length !== 1) {
       throw new Error('Expected 1 referral token row to be persisted');
     }
-    console.log('  PASSED: Referral token hash persisted and retrievable by hash query');
+    const retrieved = tokenRows[0];
+    if (!retrieved.expires_at || new Date(retrieved.expires_at).getTime() <= Date.now()) {
+      throw new Error('Expected referral token to have future expires_at');
+    }
+    console.log('  PASSED: Referral token retrieved via sql2 with future expires_at');
 
-    // Verify duplicate hash is rejected by unique constraint (SQLSTATE 23505)
+    // 3. Verify mandatory expires_at NOT NULL constraint (SQLSTATE 23502)
+    let caughtNullExpiry = false;
+    try {
+      await sql2`
+        INSERT INTO referral_tokens (telegram_user_id, token_hash, expires_at)
+        VALUES (99990002, '1111111111111111111111111111111111111111111111111111111111111111', NULL);
+      `;
+    } catch (err) {
+      if (err.code === '23502' && err.message.includes('expires_at')) {
+        caughtNullExpiry = true;
+        console.log('  PASSED: Mandatory expires_at rejected NULL with SQLSTATE 23502 (not_null_violation)');
+      } else {
+        throw err;
+      }
+    }
+    if (!caughtNullExpiry) throw new Error('Expected SQLSTATE 23502 not_null_violation for NULL expires_at');
+
+    // 4. Verify duplicate hash is rejected by unique constraint (SQLSTATE 23505)
     let caughtDup = false;
     try {
-      await sql`
+      await sql2`
         INSERT INTO referral_tokens (telegram_user_id, token_hash, expires_at)
         VALUES (99990002, ${sampleTokenHash}, now() + interval '30 days');
       `;
@@ -278,7 +303,20 @@ async function run() {
     }
     if (!caughtDup) throw new Error('Expected referral_tokens_token_hash_unique 23505 violation for duplicate token_hash');
 
-    await sql`DELETE FROM referral_tokens WHERE telegram_user_id IN (${telegramUserId}, 99990002)`;
+    // 5. Expired token filtering
+    const expiredHash = '3333333333333333333333333333333333333333333333333333333333333333';
+    await sql2`
+      INSERT INTO referral_tokens (telegram_user_id, token_hash, expires_at)
+      VALUES (${telegramUserId}, ${expiredHash}, now() - interval '1 hour');
+    `;
+    const activeRows = await sql2`SELECT * FROM referral_tokens WHERE token_hash = ${expiredHash} AND expires_at > now()`;
+    if (activeRows.length !== 0) {
+      throw new Error('Expected expired token to be excluded by active lookup query');
+    }
+    console.log('  PASSED: Expired referral token correctly excluded by active query (expires_at > now())');
+
+    await sql2`DELETE FROM referral_tokens WHERE telegram_user_id IN (${telegramUserId}, 99990002)`;
+    await sql2.end({ timeout: 1 });
     passed++;
   } catch (err) {
     console.error('  FAILED Test 7:', err);

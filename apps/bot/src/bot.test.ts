@@ -449,6 +449,9 @@ describe('Telegram Bot Fastify Webhook Integration (Unmocked Dispatch & Hardenin
     const text = String(sendMsgCall?.payload.text);
     expect(text).toContain('Privacy Information');
     expect(text).toContain('free-to-play');
+    expect(text).not.toContain('No unnecessary personal data');
+    expect(text).not.toContain('encryption');
+    expect(text).not.toContain('anonymized');
   });
 
   it('initializeBot: registers all supported commands including /language with Telegram', async () => {

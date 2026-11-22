@@ -15,6 +15,13 @@
       "when": 1794857988085,
       "tag": "0001_glorious_ken_ellis",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1795337153524,
+      "tag": "0002_cute_the_professor",
+      "breakpoints": true
     }
   ]
 }

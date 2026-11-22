@@ -73,24 +73,35 @@ describe('Referral Tokens Security & Management', () => {
     const repo = new InMemoryReferralTokenRepository();
     const userId = 55443322;
 
-    // Create token
+    // Create token with explicit duration (3600 seconds)
     const { token, tokenHash, expiresAt } = await repo.createToken(userId, 3600);
     expect(token).toBeDefined();
     expect(tokenHash).toHaveLength(64);
     expect(expiresAt).toBeInstanceOf(Date);
+    expect(expiresAt.getTime()).toBeGreaterThan(Date.now());
+    expect(expiresAt.getTime()).toBeLessThanOrEqual(Date.now() + 3601 * 1000);
 
-    // Lookup token
+    // Create token with default duration (30 days)
+    const defaultToken = await repo.createToken(userId);
+    expect(defaultToken.expiresAt).toBeInstanceOf(Date);
+    const thirtyDaysMs = 30 * 24 * 3600 * 1000;
+    expect(defaultToken.expiresAt.getTime()).toBeGreaterThan(Date.now() + 29 * 24 * 3600 * 1000);
+    expect(defaultToken.expiresAt.getTime()).toBeLessThanOrEqual(Date.now() + thirtyDaysMs + 5000);
+
+    // Lookup token succeeds and matches all fields
     const record = await repo.lookupToken(token);
     expect(record).not.toBeNull();
     expect(record?.telegramUserId).toBe(userId);
     expect(record?.tokenHash).toBe(tokenHash);
+    expect(record?.expiresAt).toBeInstanceOf(Date);
+    expect(record?.expiresAt.getTime()).toBe(expiresAt.getTime());
 
-    // Expired token test
+    // Expired token test: expired token cannot be retrieved via lookupToken()
     const expiredResult = await repo.createToken(userId, -10); // Expired 10s ago
     const expiredRecord = await repo.lookupToken(expiredResult.token);
     expect(expiredRecord).toBeNull();
 
-    // Unknown token
+    // Unknown token returns null
     const unknownRecord = await repo.lookupToken('non-existent-token');
     expect(unknownRecord).toBeNull();
   });

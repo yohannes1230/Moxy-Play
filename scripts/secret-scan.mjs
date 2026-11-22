@@ -99,30 +99,33 @@ function scanFiles(fileList, findings = []) {
 }
 
 function scanGitHistory(findings = []) {
+  let gitLog;
   try {
-    const gitLog = execSync('git log -p --all -n 200', {
+    // Scan FULL git history without arbitrary commit count caps
+    gitLog = execSync('git log -p --all', {
       cwd: rootDir,
       encoding: 'utf8',
-      maxBuffer: 20 * 1024 * 1024,
+      maxBuffer: 50 * 1024 * 1024,
     });
+  } catch (err) {
+    console.error('❌ BLOCKED: Failed to inspect full git history via git log -p --all:', err.message);
+    process.exit(1);
+  }
 
-    for (const pattern of SECRET_PATTERNS) {
-      let match;
-      const regex = new RegExp(pattern.regex.source, pattern.regex.flags);
-      while ((match = regex.exec(gitLog)) !== null) {
-        const captured = match[1] || match[0];
-        if (!pattern.isIgnored(match[0], captured)) {
-          findings.push({
-            source: 'git-history',
-            file: '[git-commit-history]',
-            type: pattern.name,
-            match: captured.slice(0, 4) + '***' + captured.slice(-4),
-          });
-        }
+  for (const pattern of SECRET_PATTERNS) {
+    let match;
+    const regex = new RegExp(pattern.regex.source, pattern.regex.flags);
+    while ((match = regex.exec(gitLog)) !== null) {
+      const captured = match[1] || match[0];
+      if (!pattern.isIgnored(match[0], captured)) {
+        findings.push({
+          source: 'git-history',
+          file: '[git-commit-history]',
+          type: pattern.name,
+          match: captured.slice(0, 4) + '***' + captured.slice(-4),
+        });
       }
     }
-  } catch (err) {
-    console.warn('[SecretScanner] Warning: Could not inspect git history:', err.message);
   }
 
   return findings;
@@ -133,7 +136,20 @@ console.log('MOXY PLAY SECRET SCANNER v1.4.0');
 console.log('Scope: Repository Working Tree & Full Git History');
 console.log('====================================================');
 
-// 1. Verify .env is strictly ignored and untracked
+// 1. Verify Git availability and count total commits across all refs
+let totalCommits = 0;
+try {
+  const countStr = execSync('git rev-list --count --all', { cwd: rootDir, encoding: 'utf8' }).trim();
+  totalCommits = parseInt(countStr, 10);
+  if (isNaN(totalCommits)) {
+    throw new Error('git rev-list returned non-numeric count');
+  }
+} catch (err) {
+  console.error('❌ BLOCKED: Unable to access Git repository history or determine commit count:', err.message);
+  process.exit(1);
+}
+
+// 2. Verify .env is strictly ignored and untracked
 try {
   const gitIgnoredCheck = execSync('git check-ignore .env', { cwd: rootDir, encoding: 'utf8' }).trim();
   const gitTrackedCheck = execSync('git ls-files .env', { cwd: rootDir, encoding: 'utf8' }).trim();
@@ -150,28 +166,58 @@ try {
   // If check-ignore returned 0, it means it is ignored.
 }
 
-// 2. Collect all tracked files and unignored working files
-const trackedFiles = execSync('git ls-files', { cwd: rootDir, encoding: 'utf8' }).split('\n').map((s) => s.trim()).filter(Boolean);
-const untrackedFiles = execSync('git ls-files --others --exclude-standard', { cwd: rootDir, encoding: 'utf8' }).split('\n').map((s) => s.trim()).filter(Boolean);
+// 3. Collect all tracked files and unignored working files
+let trackedFiles = [];
+let untrackedFiles = [];
+try {
+  trackedFiles = execSync('git ls-files', { cwd: rootDir, encoding: 'utf8' }).split('\n').map((s) => s.trim()).filter(Boolean);
+  untrackedFiles = execSync('git ls-files --others --exclude-standard', { cwd: rootDir, encoding: 'utf8' }).split('\n').map((s) => s.trim()).filter(Boolean);
+} catch (err) {
+  console.error('❌ BLOCKED: Failed to enumerate repository files via git:', err.message);
+  process.exit(1);
+}
+
 const allFilesToScan = Array.from(new Set([...trackedFiles, ...untrackedFiles]));
 
 console.log(`Repository Files Identified for Scan: ${allFilesToScan.length}`);
 
+// 4. Scan Working Tree
 const treeFindings = scanFiles(allFilesToScan);
-const historyFindings = scanGitHistory();
-const allFindings = [...treeFindings, ...historyFindings];
 
-console.log(`Working Tree Files Scanned: ${allFilesToScan.length} files`);
-console.log(`Git History Commits Scanned: COMPLETED`);
-console.log(`Total Findings: ${allFindings.length}`);
+// 5. Scan Full Git History
+const historyFindings = scanGitHistory();
+
+// 6. External Scanner Checks (Gitleaks / TruffleHog)
+let gitleaksStatus = 'NOT INSTALLED';
+try {
+  const gitleaksVer = execSync('gitleaks version', { encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] }).trim();
+  gitleaksStatus = `INSTALLED (${gitleaksVer})`;
+} catch {
+  gitleaksStatus = 'NOT INSTALLED (host binary missing)';
+}
+
+console.log('----------------------------------------------------');
+console.log('SCAN EXECUTION BREAKDOWN:');
+console.log(`- Working Tree Files Scanned: ${allFilesToScan.length} files (Findings: ${treeFindings.length})`);
+console.log(`- Git History Commits Scanned: ${totalCommits} commits across all branches (Findings: ${historyFindings.length})`);
+console.log(`- Gitleaks Host Availability: ${gitleaksStatus}`);
+if (gitleaksStatus.includes('NOT INSTALLED')) {
+  console.log('  Notice: Gitleaks is not installed on host PATH.');
+  console.log('  Manual scan command for host/CI: gitleaks detect --source . --verbose');
+  console.log('  Status on host: BLOCKED / NOT RUN due to missing binary.');
+}
+console.log('----------------------------------------------------');
+
+const allFindings = [...treeFindings, ...historyFindings];
+console.log(`Total Secrets Detected: ${allFindings.length}`);
 
 if (allFindings.length > 0) {
-  console.error('\n[SECURITY ALERT] Secrets detected:');
+  console.error('\n❌ [SECURITY ALERT] Secrets detected:');
   for (const f of allFindings) {
     console.error(`- [${f.source}] in ${f.file}: ${f.type} (${f.match})`);
   }
   process.exit(1);
 } else {
-  console.log('\n✅ ZERO secrets, API keys, private keys, or tokens detected in working tree or git history.');
+  console.log('\n✅ ZERO secrets, API keys, private keys, or credentials detected in working tree or git history.');
   process.exit(0);
 }

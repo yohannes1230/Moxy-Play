@@ -6,10 +6,15 @@ import {
   defaultReferralTokenRepository,
 } from '@moxy-play/shared';
 
-export function createBot(token?: string, referralRepo?: IReferralTokenRepository): Bot {
+export function createBot(
+  token?: string,
+  referralRepo?: IReferralTokenRepository,
+  clientOptions?: { apiRoot?: string }
+): Bot {
   const env = loadEnv();
   const botToken = token || env.TELEGRAM_BOT_TOKEN;
-  const bot = new Bot(botToken);
+  const apiRoot = clientOptions?.apiRoot || process.env.TELEGRAM_API_ROOT;
+  const bot = new Bot(botToken, apiRoot ? { client: { apiRoot } } : undefined);
   const repo =
     referralRepo ||
     (process.env.DATABASE_URL
@@ -121,8 +126,7 @@ export function createBot(token?: string, referralRepo?: IReferralTokenRepositor
   bot.command('privacy', async (ctx) => {
     await ctx.reply(
       `🔒 *Privacy Information*\n\n` +
-        `Moxy Play processes your Telegram user ID and display name solely to identify your account and establish game sessions.\n` +
-        `No unnecessary personal data is collected or shared.\n\n` +
+        `Moxy Play receives your Telegram user ID and display name when you interact with the bot or open the Mini App to identify your account and establish game sessions.\n\n` +
         `All MVP games are free-to-play with zero monetary stakes.`,
       { parse_mode: 'Markdown' }
     );
