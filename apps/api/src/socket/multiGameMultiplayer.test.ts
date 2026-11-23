@@ -82,9 +82,11 @@ describe('Multi-Game Socket.IO Real-Time Multiplayer Gateway', () => {
 
   it('coordinates live Connect Four turns with authoritative state broadcasts and stale action rejection', async () => {
     const matchId = '44444444-4444-4444-8444-444444444444';
-    coordinator.startMatch({
+    await coordinator.startMatch({
       matchId,
       gameSlug: 'connect-four',
+      roomId: 'room-c4-multi-1',
+      gameId: '10000000-0000-0000-0000-000000000004',
       players: [
         { id: user1.id, displayName: user1.displayName, seat: 0 },
         { id: user2.id, displayName: user2.displayName, seat: 1 },
@@ -160,9 +162,11 @@ describe('Multi-Game Socket.IO Real-Time Multiplayer Gateway', () => {
 
   it('coordinates Rock Paper Scissors dual-blind commit and synchronized reveal', async () => {
     const matchId = '55555555-5555-4555-8555-555555555555';
-    coordinator.startMatch({
+    await coordinator.startMatch({
       matchId,
       gameSlug: 'rps',
+      roomId: 'room-rps-multi-1',
+      gameId: '10000000-0000-0000-0000-000000000005',
       players: [
         { id: user1.id, displayName: user1.displayName, seat: 0 },
         { id: user2.id, displayName: user2.displayName, seat: 1 },
@@ -218,9 +222,11 @@ describe('Multi-Game Socket.IO Real-Time Multiplayer Gateway', () => {
 
   it('coordinates Quick Trivia answer submission and masks correct answers during active answering', async () => {
     const matchId = '66666666-6666-4666-8666-666666666666';
-    coordinator.startMatch({
+    await coordinator.startMatch({
       matchId,
       gameSlug: 'trivia',
+      roomId: 'room-trivia-multi-1',
+      gameId: '10000000-0000-0000-0000-000000000006',
       players: [
         { id: user1.id, displayName: user1.displayName, seat: 0 },
         { id: user2.id, displayName: user2.displayName, seat: 1 },

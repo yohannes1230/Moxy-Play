@@ -3,6 +3,7 @@ import { migrate } from 'drizzle-orm/postgres-js/migrator';
 import postgres from 'postgres';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ensureCanonicalGames } from './matches.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -21,6 +22,12 @@ export async function runMigrations(databaseUrl?: string): Promise<void> {
   console.log(`Applying migrations from ${migrationsFolder}...`);
   await migrate(db, { migrationsFolder });
   console.log('Migrations applied successfully.');
+
+  // Seed / ensure canonical games immediately after migrations
+  console.log('Ensuring canonical game records exist in database...');
+  await ensureCanonicalGames(sql);
+  console.log('Canonical games verified successfully.');
+
   await sql.end();
 }
 

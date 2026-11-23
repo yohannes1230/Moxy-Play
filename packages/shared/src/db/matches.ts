@@ -5,20 +5,19 @@ import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import * as schema from './schema.js';
 import type { ActorType } from '../types/index.js';
 
-export const KNOWN_GAMES: Record<
-  string,
+export interface CanonicalGameDefinition {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  category: 'BOARD' | 'STRATEGY' | 'QUICK' | 'PARTY';
+  minPlayers: number;
+  maxPlayers: number;
+  rulesVersion: string;
+}
+
+export const CANONICAL_GAMES_LIST: readonly CanonicalGameDefinition[] = [
   {
-    id: string;
-    slug: string;
-    name: string;
-    description: string;
-    category: 'BOARD' | 'STRATEGY' | 'QUICK' | 'PARTY';
-    minPlayers: number;
-    maxPlayers: number;
-    rulesVersion: string;
-  }
-> = {
-  xo: {
     id: '10000000-0000-0000-0000-000000000001',
     slug: 'xo',
     name: 'XO (Tic-Tac-Toe)',
@@ -28,7 +27,7 @@ export const KNOWN_GAMES: Record<
     maxPlayers: 2,
     rulesVersion: 'v1',
   },
-  ludo: {
+  {
     id: '10000000-0000-0000-0000-000000000002',
     slug: 'ludo',
     name: 'Ludo',
@@ -38,7 +37,7 @@ export const KNOWN_GAMES: Record<
     maxPlayers: 4,
     rulesVersion: 'standard-et-v1',
   },
-  chess: {
+  {
     id: '10000000-0000-0000-0000-000000000003',
     slug: 'chess',
     name: 'Chess',
@@ -48,7 +47,7 @@ export const KNOWN_GAMES: Record<
     maxPlayers: 2,
     rulesVersion: 'standard-fide-v1',
   },
-  'connect-four': {
+  {
     id: '10000000-0000-0000-0000-000000000004',
     slug: 'connect-four',
     name: 'Connect Four',
@@ -58,27 +57,7 @@ export const KNOWN_GAMES: Record<
     maxPlayers: 2,
     rulesVersion: 'standard-7x6-v1',
   },
-  connect4: {
-    id: '10000000-0000-0000-0000-000000000004',
-    slug: 'connect-four',
-    name: 'Connect Four',
-    description: '7x6 Vertical Disc Drop',
-    category: 'STRATEGY',
-    minPlayers: 2,
-    maxPlayers: 2,
-    rulesVersion: 'standard-7x6-v1',
-  },
-  c4: {
-    id: '10000000-0000-0000-0000-000000000004',
-    slug: 'connect-four',
-    name: 'Connect Four',
-    description: '7x6 Vertical Disc Drop',
-    category: 'STRATEGY',
-    minPlayers: 2,
-    maxPlayers: 2,
-    rulesVersion: 'standard-7x6-v1',
-  },
-  rps: {
+  {
     id: '10000000-0000-0000-0000-000000000005',
     slug: 'rps',
     name: 'Rock Paper Scissors',
@@ -88,7 +67,7 @@ export const KNOWN_GAMES: Record<
     maxPlayers: 2,
     rulesVersion: 'standard-commit-reveal-v1',
   },
-  trivia: {
+  {
     id: '10000000-0000-0000-0000-000000000006',
     slug: 'trivia',
     name: 'Quick Trivia',
@@ -98,22 +77,46 @@ export const KNOWN_GAMES: Record<
     maxPlayers: 8,
     rulesVersion: 'standard-5r-v1',
   },
-};
+] as const;
+
+export const KNOWN_GAMES = {
+  xo: CANONICAL_GAMES_LIST[0]!,
+  ludo: CANONICAL_GAMES_LIST[1]!,
+  chess: CANONICAL_GAMES_LIST[2]!,
+  'connect-four': CANONICAL_GAMES_LIST[3]!,
+  connect4: CANONICAL_GAMES_LIST[3]!,
+  c4: CANONICAL_GAMES_LIST[3]!,
+  rps: CANONICAL_GAMES_LIST[4]!,
+  trivia: CANONICAL_GAMES_LIST[5]!,
+} as const;
 
 export async function ensureCanonicalGames(
   clientOrUrl: ReturnType<typeof postgres> | string
 ): Promise<void> {
   const sql = typeof clientOrUrl === 'string' ? postgres(clientOrUrl, { max: 1 }) : clientOrUrl;
-  const canonicalList = Object.values(KNOWN_GAMES);
-  for (const g of canonicalList) {
-    await sql`
-      INSERT INTO games (id, slug, name, description, category, min_players, max_players, rules_version)
-      VALUES (${g.id}, ${g.slug}, ${g.name}, ${g.description}, ${g.category}, ${g.minPlayers}, ${g.maxPlayers}, ${g.rulesVersion})
-      ON CONFLICT (id) DO UPDATE SET slug = EXCLUDED.slug, name = EXCLUDED.name;
-    `;
-  }
-  if (typeof clientOrUrl === 'string') {
-    await sql.end();
+  try {
+    for (let i = 0; i < CANONICAL_GAMES_LIST.length; i++) {
+      const g = CANONICAL_GAMES_LIST[i]!;
+      const sortOrder = i + 1;
+      await sql`
+        INSERT INTO games (id, slug, name, description, category, min_players, max_players, rules_version, is_enabled, sort_order)
+        VALUES (${g.id}, ${g.slug}, ${g.name}, ${g.description}, ${g.category}, ${g.minPlayers}, ${g.maxPlayers}, ${g.rulesVersion}, true, ${sortOrder})
+        ON CONFLICT (id) DO UPDATE SET
+          slug = EXCLUDED.slug,
+          name = EXCLUDED.name,
+          description = EXCLUDED.description,
+          category = EXCLUDED.category,
+          min_players = EXCLUDED.min_players,
+          max_players = EXCLUDED.max_players,
+          rules_version = EXCLUDED.rules_version,
+          is_enabled = true,
+          sort_order = EXCLUDED.sort_order;
+      `;
+    }
+  } finally {
+    if (typeof clientOrUrl === 'string') {
+      await sql.end();
+    }
   }
 }
 

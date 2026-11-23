@@ -284,6 +284,37 @@
 
 ---
 
+### ADR-029: Production Canonical Game Database Lifecycle Initialization & Fail-Closed Startup
+
+- **Status:** ACCEPTED & IMPLEMENTED
+- **Date:** 2026-11-23
+- **Context:** Independent review identified that matches and rooms reference `games.id`. If canonical game records are not seeded prior to production room and match creation, foreign key constraints (`fk_matches_game_id`, `fk_rooms_game_id`) reject insertions. Furthermore, relying purely on manual or ad-hoc seeding poses a risk of silent startup in misconfigured environments.
+- **Decision:**
+  1. Canonical games are registered in code with deterministic UUIDs (`10000000-0000-0000-0000-000000000001` through `0006`) via `CANONICAL_GAMES_LIST` and `KNOWN_GAMES` in `@moxy-play/shared`.
+  2. Drizzle migration `0005_canonical_games.sql` seeds all 6 games directly at the database migration tier with `ON CONFLICT (id) DO UPDATE`.
+  3. `ensureCanonicalGames()` is executed during `runMigrations()` and explicitly during Fastify server bootstrap in `apps/api/src/server.ts`.
+  4. In production (`NODE_ENV === 'production'`), failure to verify or seed canonical game records throws `DATABASE_INIT_FAILED` and halts server startup immediately (fail-closed).
+- **Rationale:** Eliminates foreign key violations, guarantees relational integrity across all environments, and prevents half-initialized production API instances from accepting traffic.
+- **Specification Reference:** Spec v1.4 §6.3, §10.7, §11.1
+
+---
+
+### ADR-030: Synchronous Server-Authoritative Match Persistence Before Activation
+
+- **Status:** ACCEPTED & IMPLEMENTED
+- **Date:** 2026-11-23
+- **Context:** Review noted that match activation previously registered matches in-memory before database persistence completed, or attempted asynchronous fire-and-forget saving. In failure scenarios (e.g. database disconnect or foreign key rejection), the match remained in memory while unpersisted in PostgreSQL, leading to unrecoverable orphaned matches.
+- **Decision:**
+  1. `startMatch()` in both `MultiGameMatchCoordinator` and `XOMatchCoordinator` is strictly `async`.
+  2. Input validation mandates valid, non-zero UUIDs for `matchId`, `roomId`, and `gameId`.
+  3. The initial match record (`createMatch`) and initial snapshot (`saveSnapshot`) must be awaited and succeed against PostgreSQL before the match is registered in the in-memory active match registry (`this.matches.set(matchId, entry)`).
+  4. Any database failure throws and aborts activation immediately.
+  5. In `matchmaking:ready_confirm`, a persistence failure triggers structured logging, cancels the ready check with `INITIALIZATION_FAILED`, rejects actions with `INITIALIZATION_FAILED`, and prevents emission of `matchmaking:match_ready`.
+- **Rationale:** Guarantees durability and zero orphaned matches. A match is never announced or activated to players unless it is fully persisted in PostgreSQL.
+- **Specification Reference:** Spec v1.4 §10.6A, §11.1
+
+---
+
 ## 2. Proposed Architectural Enhancements (Pending Staged Approval)
 
 _The following items are proposals for future phases. They are NOT active requirements for the MVP launch._

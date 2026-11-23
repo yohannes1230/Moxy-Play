@@ -27,27 +27,59 @@ export class MultiGameMatchCoordinator {
     this.matchRepo = matchRepo || new InMemoryMatchRepository();
   }
 
-  public startMatch(params: {
+  public async startMatch(params: {
     matchId: string;
     gameSlug: string;
     rulesetVersion?: string;
     players: readonly PlayerRef[];
-    roomId?: string;
-    gameId?: string;
+    roomId: string;
+    gameId: string;
     startingPlayerSeat?: number;
     turnTimeoutSeconds?: number;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  }): any {
+  }): Promise<unknown> {
     const {
       matchId,
       gameSlug,
-      rulesetVersion,
+      rulesetVersion = 'v1',
       players,
       roomId,
       gameId,
       startingPlayerSeat,
       turnTimeoutSeconds,
     } = params;
+
+    // Strict validation
+    if (
+      !matchId ||
+      typeof matchId !== 'string' ||
+      matchId === '00000000-0000-0000-0000-000000000000'
+    ) {
+      throw new Error('INVALID_MATCH_ID: Valid non-zero matchId is required');
+    }
+    if (
+      !roomId ||
+      typeof roomId !== 'string' ||
+      roomId === '00000000-0000-0000-0000-000000000000'
+    ) {
+      throw new Error(
+        'INVALID_ROOM_ID: Valid non-zero roomId is required for durable match persistence'
+      );
+    }
+    if (
+      !gameId ||
+      typeof gameId !== 'string' ||
+      gameId === '00000000-0000-0000-0000-000000000000'
+    ) {
+      throw new Error(
+        'INVALID_GAME_ID: Valid non-zero canonical gameId is required for durable match persistence'
+      );
+    }
+    if (!gameSlug || typeof gameSlug !== 'string') {
+      throw new Error('INVALID_GAME_SLUG: Valid gameSlug string is required');
+    }
+    if (!Array.isArray(players) || players.length === 0) {
+      throw new Error('INVALID_PLAYERS: At least one player is required');
+    }
 
     const engine = getGameEngine(gameSlug, rulesetVersion);
     if (!engine) {
@@ -57,7 +89,7 @@ export class MultiGameMatchCoordinator {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const state = (engine as any).createInitialState(
       players,
-      { rulesetVersion: rulesetVersion || 'v1', turnTimeoutSeconds: turnTimeoutSeconds || 15 },
+      { rulesetVersion, turnTimeoutSeconds: turnTimeoutSeconds || 15 },
       {
         matchId,
         startingPlayerSeat: startingPlayerSeat ?? 0,
@@ -65,32 +97,37 @@ export class MultiGameMatchCoordinator {
       }
     );
 
+    const activeDeadlineAt =
+      state &&
+      typeof state === 'object' &&
+      'deadlineAtMs' in state &&
+      typeof (state as Record<string, unknown>).deadlineAtMs === 'number'
+        ? new Date((state as Record<string, unknown>).deadlineAtMs as number)
+        : new Date(Date.now() + (turnTimeoutSeconds || 15) * 1000);
+
+    // Persist match record in database repository (propagating errors if failed)
+    await this.matchRepo.createMatch({
+      id: matchId,
+      roomId,
+      gameId,
+      rulesetVersion,
+      stateVersion: 0,
+      activeDeadlineAt,
+    });
+
+    // Persist initial state snapshot
+    await this.matchRepo.saveSnapshot(matchId, 0, state);
+
+    // Only register in active in-memory match map after durable persistence succeeds
     const entry: ActiveMatchEntry = {
       matchId,
       gameSlug,
-      rulesetVersion: rulesetVersion || 'v1',
+      rulesetVersion,
       engine,
       players,
       state,
     };
-
     this.matches.set(matchId, entry);
-
-    // Persist match durably in database repository (fire-and-forget background task)
-    this.matchRepo
-      .createMatch({
-        id: matchId,
-        roomId: roomId || '00000000-0000-0000-0000-000000000000',
-        gameId: gameId || '00000000-0000-0000-0000-000000000000',
-        rulesetVersion: rulesetVersion || 'v1',
-        stateVersion: 0,
-        activeDeadlineAt:
-          state && typeof state === 'object' && 'deadlineAtMs' in state && state.deadlineAtMs
-            ? new Date(state.deadlineAtMs as number)
-            : new Date(),
-      })
-      .then(() => this.matchRepo.saveSnapshot(matchId, 0, state))
-      .catch(() => {});
 
     return state;
   }
@@ -200,11 +237,22 @@ export class MultiGameMatchCoordinator {
     const resolvedPlayers: readonly PlayerRef[] =
       players ||
       (Array.isArray(state?.players)
-        ? (state.players as readonly Record<string, unknown>[]).map((p, idx: number) => ({
-            id: (p.id as string) || (p.playerId as string) || `p-${idx + 1}`,
-            seat: typeof p.seat === 'number' ? p.seat : idx,
-            displayName: (p.displayName as string) || (p.name as string) || `Player ${idx + 1}`,
-          }))
+        ? state.players.map(
+            (
+              p: {
+                id?: string;
+                playerId?: string;
+                seat?: number;
+                displayName?: string;
+                name?: string;
+              },
+              idx: number
+            ) => ({
+              id: p.id || p.playerId || `p-${idx + 1}`,
+              seat: typeof p.seat === 'number' ? p.seat : idx,
+              displayName: p.displayName || p.name || `Player ${idx + 1}`,
+            })
+          )
         : []);
 
     const entry: ActiveMatchEntry = {

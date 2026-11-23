@@ -12,6 +12,7 @@ import {
   InMemoryRoomRepository,
   PostgresMatchRepository,
   InMemoryMatchRepository,
+  ensureCanonicalGames,
 } from '@moxy-play/shared';
 import { healthRoutes } from './routes/health.js';
 import { authRoutes } from './routes/auth.js';
@@ -38,6 +39,21 @@ export async function buildServer(options: BuildServerOptions = {}) {
   // Fail safely in production if DATABASE_URL is missing
   if (env.NODE_ENV === 'production' && !env.DATABASE_URL) {
     throw new Error('PRODUCTION_DATABASE_REQUIRED: DATABASE_URL must be configured in production');
+  }
+
+  // Ensure canonical games exist in PostgreSQL before accepting requests
+  if (env.DATABASE_URL) {
+    try {
+      await ensureCanonicalGames(env.DATABASE_URL);
+    } catch (err) {
+      if (env.NODE_ENV === 'production') {
+        throw new Error(
+          `DATABASE_INIT_FAILED: Failed to seed canonical games in production: ${
+            err instanceof Error ? err.message : String(err)
+          }`
+        );
+      }
+    }
   }
 
   const app = fastify({

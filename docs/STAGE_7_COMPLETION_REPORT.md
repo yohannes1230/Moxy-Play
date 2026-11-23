@@ -247,23 +247,30 @@ To ensure fair play across multiplayer sessions:
 
 ### 10.1 Test Execution Summary (`pnpm test`)
 
+Verified against live PostgreSQL 16 on port 5433 and live Redis 7 on port 6379:
+
 ```
-Test Files  41 passed (41)
-     Tests  298 passed | 20 skipped (when live external PG/Redis offline) | 0 failed (318)
-  Duration  17.26s
+Test Files  44 passed (44)
+     Tests  336 passed | 0 skipped | 0 failed (336)
+  Duration  50.83s
 ```
 
 ### 10.2 Targeted Remediation Suites Passing 100%:
 
-| Test Suite               | Location                                      | Tests |   Status   | Scope Verified                                                                                                 |
-| :----------------------- | :-------------------------------------------- | :---: | :--------: | :------------------------------------------------------------------------------------------------------------- |
-| **Match Lifecycle**      | `apps/api/src/socket/matchLifecycle.test.ts`  |  6/6  | **PASSED** | `matchmaking:match_ready` emission, real database room linkage, canonical game UUIDs, and fake ID elimination. |
-| **Durable Recovery**     | `apps/api/src/socket/durableRecovery.test.ts` |  3/3  | **PASSED** | Deterministic event replay with preserved server entropy and timestamps across XO, Connect Four, and Chess.    |
-| **Resync Authorization** | `apps/api/src/socket/resyncAuth.test.ts`      |  6/6  | **PASSED** | Schema validation, participant membership verification, and private state masking for RPS and Trivia.          |
-| **Interactive UI**       | `packages/game-ui/src/interactiveUi.test.ts`  | 11/11 | **PASSED** | Full 15x15 Ludo board rendering, safe squares, token click handlers, Web Crypto nonces, and RPS storage.       |
-| **Game UI Baseline**     | `packages/game-ui/src/gameUi.test.ts`         | 10/10 | **PASSED** | All 6 game views static rendering, turn clocks, and callback dispatch.                                         |
-| **Engine Security**      | `packages/game-engine/src/security.test.ts`   |  5/5  | **PASSED** | Server-authoritative information protection and move validation.                                               |
-| **Socket Gateway**       | `apps/api/src/socket/index.test.ts`           | 21/21 | **PASSED** | Socket.IO authentication, JWT expiration, and channel routing.                                                 |
+| Test Suite                 | Location                                                    | Tests |   Status   | Scope Verified                                                                                                 |
+| :------------------------- | :---------------------------------------------------------- | :---: | :--------: | :------------------------------------------------------------------------------------------------------------- |
+| **Canonical Games PG16**   | `packages/shared/src/db/canonicalGames.integration.test.ts` |  6/6  | **PASSED** | Live PG16 canonical games seeding, idempotency, FK integrity for rooms/matches, and unknown game FK rejection. |
+| **PostgreSQL 16 Recovery** | `apps/api/src/socket/postgresRecovery.integration.test.ts`  |  8/8  | **PASSED** | Live PG16 state recovery across all 6 games: XO, Ludo (dice entropy), Chess (history/clocks), C4, RPS, Trivia. |
+| **Player Socket Delivery** | `apps/api/src/socket/playerSocketDelivery.test.ts`          |  4/4  | **PASSED** | Real network Socket.IO test: 2 players + 1 outsider, RPS choice masking, Trivia answer masking, room safety.   |
+| **Match Lifecycle**        | `apps/api/src/socket/matchLifecycle.test.ts`                |  6/6  | **PASSED** | `matchmaking:match_ready` emission, real database room linkage, canonical game UUIDs, and fake ID elimination. |
+| **Durable Recovery**       | `apps/api/src/socket/durableRecovery.test.ts`               |  3/3  | **PASSED** | Deterministic event replay with preserved server entropy and timestamps across XO, Connect Four, and Chess.    |
+| **Resync Authorization**   | `apps/api/src/socket/resyncAuth.test.ts`                    |  6/6  | **PASSED** | Schema validation, participant membership verification, and private state masking for RPS and Trivia.          |
+| **Interactive UI**         | `packages/game-ui/src/interactiveUi.test.ts`                | 11/11 | **PASSED** | Full 15x15 Ludo board rendering, safe squares, token click handlers, Web Crypto nonces, and RPS storage.       |
+| **Game UI Baseline**       | `packages/game-ui/src/gameUi.test.ts`                       | 10/10 | **PASSED** | All 6 game views static rendering, turn clocks, and callback dispatch.                                         |
+| **Live PG16 Constraints**  | `packages/shared/src/db/schema.integration.test.ts`         |  9/9  | **PASSED** | PostgreSQL 16 referral tokens, account bootstrap, room atomic locking, and triggers.                           |
+| **Live Redis 7 Services**  | `apps/api/src/services/redisServices.integration.test.ts`   | 10/10 | **PASSED** | Redis 7 matchmaking FIFO queues, pop atomicity, multi-socket presence, and disconnect grace period.            |
+| **Engine Security**        | `packages/game-engine/src/security.test.ts`                 |  5/5  | **PASSED** | Server-authoritative information protection and move validation.                                               |
+| **Socket Gateway**         | `apps/api/src/socket/index.test.ts`                         | 21/21 | **PASSED** | Socket.IO authentication, JWT expiration, and channel routing.                                                 |
 
 ---
 
@@ -351,7 +358,10 @@ With all four P0 findings and all P1 findings resolved and verified by automated
 
 The project is fully prepared for Stage 8 progression:
 
-- [x] **PostgreSQL 16 Match Persistence:** Injected `PostgresMatchRepository` with canonical game UUIDs (`KNOWN_GAMES`) and room FK integrity.
+- [x] **PostgreSQL 16 Match Persistence:** Injected `PostgresMatchRepository` with canonical game UUIDs (`KNOWN_GAMES`, `CANONICAL_GAMES_LIST`), migration `0005_canonical_games.sql`, and room FK integrity.
+- [x] **Synchronous Match Initialization:** `startMatch` is async, requires non-zero IDs, awaits DB operations, and fails closed before activation.
+- [x] **PostgreSQL 16 Recovery Verified:** 8/8 tests passed against live PG16 across all 6 games (XO, Ludo with entropy, Chess with clocks, C4, RPS, Trivia).
+- [x] **Player Socket Delivery Verified:** 4/4 real Socket.IO tests passed proving RPS & Trivia secret concealment and spectator safety.
 - [x] **Server-Authoritative Lifecycle:** Ready-check confirmation triggers real match initialization and emits `matchmaking:match_ready`; fake client IDs eliminated.
 - [x] **Durable Recovery:** Action envelopes persist authoritative entropy and timestamps prior to reduction; `restoreMatch` replays state without drift.
 - [x] **Resync Authorization & State Concealment:** Zod validation on `match:resync`, participant authorization checks, and masked projections.
@@ -359,7 +369,7 @@ The project is fully prepared for Stage 8 progression:
 - [x] **15x15 Interactive Ludo Board:** Ethiopian ruleset layout with 52 track cells, 8 safe squares, home stretches, and click-to-move triggers.
 - [x] **Frontend State Synchronization:** Loading spinner before initial state, stable ref listeners without version churn.
 - [x] **Spectator vs Player Channels:** Spectator masked states to rooms, individualized states to user channels.
-- [x] **Quality Gates:** 298/298 tests passed (0 failures), 750/750 headless simulations passed (0 drift), 0 lint errors/warnings, 0 secrets.
+- [x] **Quality Gates:** 336/336 tests passed (0 failures across 44 test suites on live PG16 & Redis 7), 750/750 headless simulations passed (0 drift), 0 lint errors/warnings, 0 secrets.
 - [x] **Monetization Restrictions:** Hard-disabled (`MVP_MONETIZATION_ENABLED = false`).
 
 **Ready for Stage 8 Authorization: Bot & Telegram Integration Hardening.**

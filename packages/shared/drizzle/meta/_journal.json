@@ -36,6 +36,13 @@
       "when": 1795342087481,
       "tag": "0004_glorious_groot",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1795380000000,
+      "tag": "0005_canonical_games",
+      "breakpoints": true
     }
   ]
 }

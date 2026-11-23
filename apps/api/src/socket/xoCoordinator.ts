@@ -15,15 +15,29 @@ export class XOMatchCoordinator {
     this.matchRepo = matchRepo || new InMemoryMatchRepository();
   }
 
-  public startMatch(params: {
+  public async startMatch(params: {
     matchId: string;
-    roomId?: string;
-    gameId?: string;
+    roomId: string;
+    gameId: string;
     players: readonly [PlayerRef, PlayerRef];
     startingPlayerSeat?: number;
     turnTimeoutSeconds?: number;
-  }): XOState {
+  }): Promise<XOState> {
     const { matchId, roomId, gameId, players, startingPlayerSeat, turnTimeoutSeconds } = params;
+
+    if (!matchId || matchId === '00000000-0000-0000-0000-000000000000') {
+      throw new Error('INVALID_MATCH_ID: Valid non-zero matchId is required');
+    }
+    if (!roomId || roomId === '00000000-0000-0000-0000-000000000000') {
+      throw new Error(
+        'INVALID_ROOM_ID: Valid non-zero roomId is required for durable match persistence'
+      );
+    }
+    if (!gameId || gameId === '00000000-0000-0000-0000-000000000000') {
+      throw new Error(
+        'INVALID_GAME_ID: Valid non-zero canonical gameId is required for durable match persistence'
+      );
+    }
 
     const state = xoEngine.createInitialState(
       players,
@@ -35,20 +49,19 @@ export class XOMatchCoordinator {
       }
     );
 
-    this.matches.set(matchId, state);
+    // Persist match durably in database repository (propagating errors if failed)
+    await this.matchRepo.createMatch({
+      id: matchId,
+      roomId,
+      gameId,
+      rulesetVersion: 'v1',
+      stateVersion: 0,
+      activeDeadlineAt: new Date(state.deadlineAtMs),
+    });
 
-    // Persist match durably in database repository (fire-and-forget background task)
-    this.matchRepo
-      .createMatch({
-        id: matchId,
-        roomId: roomId || '00000000-0000-0000-0000-000000000000',
-        gameId: gameId || '00000000-0000-0000-0000-000000000000',
-        rulesetVersion: 'v1',
-        stateVersion: 0,
-        activeDeadlineAt: new Date(state.deadlineAtMs),
-      })
-      .then(() => this.matchRepo.saveSnapshot(matchId, 0, state))
-      .catch(() => {});
+    await this.matchRepo.saveSnapshot(matchId, 0, state);
+
+    this.matches.set(matchId, state);
 
     return state;
   }

@@ -296,6 +296,11 @@ export function setupSocketIO(
 
         const room = await roomRepo.getRoomById(roomId);
         if (!room) {
+          const activeMatch = multiGameCoordinator.getMatch(roomId);
+          if (activeMatch) {
+            socket.join(`room:${roomId}`);
+            return;
+          }
           socket.emit('game:action_rejected', {
             matchId: '',
             actionId: '',
@@ -497,6 +502,12 @@ export function setupSocketIO(
 
       if (!matchmakingService) return;
 
+      let session: {
+        matchId: string;
+        gameSlug: string;
+        players: { userId: string; displayName?: string; confirmed: boolean }[];
+      } | null = null;
+
       try {
         const parseResult = readyConfirmSchema.safeParse(rawPayload);
         if (!parseResult.success) {
@@ -525,7 +536,7 @@ export function setupSocketIO(
           return;
         }
 
-        const session = confirmRes.session;
+        session = confirmRes.session;
         const readyCount = session.players.filter((p) => p.confirmed).length;
 
         // Broadcast current ready check progress
@@ -566,35 +577,38 @@ export function setupSocketIO(
             rulesetVersion = 'standard-fide-v1';
           }
 
-          let roomId = session.matchId;
-          if (roomRepo) {
-            const host = session.players[0]!;
-            const createRes = await roomRepo.createRoom({
-              gameId,
-              hostUserId: host.userId,
-              visibility: 'PUBLIC',
-              maxPlayers: session.players.length,
+          if (!roomRepo) {
+            throw new Error(
+              'ROOM_REPOSITORY_REQUIRED: Room repository is required to activate match'
+            );
+          }
+
+          const host = session.players[0]!;
+          const createRes = await roomRepo.createRoom({
+            gameId,
+            hostUserId: host.userId,
+            visibility: 'PUBLIC',
+            maxPlayers: session.players.length,
+          });
+          const roomId = createRes.room.id;
+
+          // Join the other players
+          for (let i = 1; i < session.players.length; i++) {
+            await roomRepo.joinRoom({
+              roomId,
+              userId: session.players[i]!.userId,
             });
-            roomId = createRes.room.id;
+          }
 
-            // Join the other players
-            for (let i = 1; i < session.players.length; i++) {
-              await roomRepo.joinRoom({
-                roomId,
-                userId: session.players[i]!.userId,
+          const finalRoom = await roomRepo.getRoomById(roomId);
+          if (finalRoom) {
+            for (const p of session.players) {
+              io.to(`user:${p.userId}`).emit('room:state_updated', {
+                roomId: finalRoom.id,
+                roomVersion: finalRoom.roomVersion,
+                players: finalRoom.players,
+                status: finalRoom.status,
               });
-            }
-
-            const finalRoom = await roomRepo.getRoomById(roomId);
-            if (finalRoom) {
-              for (const p of session.players) {
-                io.to(`user:${p.userId}`).emit('room:state_updated', {
-                  roomId: finalRoom.id,
-                  roomVersion: finalRoom.roomVersion,
-                  players: finalRoom.players,
-                  status: finalRoom.status,
-                });
-              }
             }
           }
 
@@ -630,10 +644,19 @@ export function setupSocketIO(
           }
         }
       } catch (err) {
+        console.error('Failed to initialize and persist match during ready_confirm:', err);
+        if (session && session.players) {
+          for (const p of session.players) {
+            io.to(`user:${p.userId}`).emit('matchmaking:ready_check_cancelled', {
+              matchId: session.matchId,
+              reason: 'INITIALIZATION_FAILED',
+            });
+          }
+        }
         socket.emit('game:action_rejected', {
-          matchId: '',
+          matchId: session?.matchId || '',
           actionId: '',
-          code: 'SERVER_ERROR',
+          code: 'INITIALIZATION_FAILED',
           message: err instanceof Error ? err.message : 'Error processing ready_confirm',
         });
       }

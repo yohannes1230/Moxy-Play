@@ -16,8 +16,10 @@ describe('Stage 5 Preflight: Durable Match State & Timeout Recovery', () => {
   });
 
   it('Requirement 3.1.1 & 3.1.2: persists match actions durably with authoritative sequence numbers', async () => {
-    coordinator.startMatch({
+    await coordinator.startMatch({
       matchId,
+      roomId: 'room-xo-durable',
+      gameId: '10000000-0000-0000-0000-000000000001',
       players: [player1, player2],
       startingPlayerSeat: 0,
     });
@@ -42,8 +44,10 @@ describe('Stage 5 Preflight: Durable Match State & Timeout Recovery', () => {
   });
 
   it('Requirement 3.1.3: duplicate action IDs cannot apply an action twice (idempotency)', async () => {
-    coordinator.startMatch({
+    await coordinator.startMatch({
       matchId,
+      roomId: 'room-xo-durable',
+      gameId: '10000000-0000-0000-0000-000000000001',
       players: [player1, player2],
       startingPlayerSeat: 0,
     });
@@ -70,8 +74,10 @@ describe('Stage 5 Preflight: Durable Match State & Timeout Recovery', () => {
   });
 
   it('Requirement 3.1.4: state-version checks reject stale actions', async () => {
-    coordinator.startMatch({
+    await coordinator.startMatch({
       matchId,
+      roomId: 'room-xo-durable',
+      gameId: '10000000-0000-0000-0000-000000000001',
       players: [player1, player2],
       startingPlayerSeat: 0,
     });
@@ -90,8 +96,10 @@ describe('Stage 5 Preflight: Durable Match State & Timeout Recovery', () => {
   });
 
   it('Requirement 3.1.5 & 3.1.6: match state can be reconstructed after API restart / memory clear', async () => {
-    coordinator.startMatch({
+    await coordinator.startMatch({
       matchId,
+      roomId: 'room-xo-durable',
+      gameId: '10000000-0000-0000-0000-000000000001',
       players: [player1, player2],
       startingPlayerSeat: 0,
     });
@@ -126,8 +134,10 @@ describe('Stage 5 Preflight: Durable Match State & Timeout Recovery', () => {
   });
 
   it('Requirement 3.2: server-authoritative turn timeout recovery and duplicate timeout protection', async () => {
-    coordinator.startMatch({
+    await coordinator.startMatch({
       matchId,
+      roomId: 'room-xo-durable',
+      gameId: '10000000-0000-0000-0000-000000000001',
       players: [player1, player2],
       startingPlayerSeat: 0,
     });

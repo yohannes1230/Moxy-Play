@@ -81,8 +81,10 @@ describe('XO Socket.IO Real-Time Multiplayer Gameplay', () => {
     const matchId = '33333333-3333-4333-8333-333333333333';
 
     // Start match: Player 1 has 'X' (seat 0), Player 2 has 'O' (seat 1)
-    xoCoordinator.startMatch({
+    await xoCoordinator.startMatch({
       matchId,
+      roomId: 'room-xo-multi-1',
+      gameId: '10000000-0000-0000-0000-000000000001',
       players: [
         { id: user1.id, displayName: user1.displayName, seat: 0 },
         { id: user2.id, displayName: user2.displayName, seat: 1 },
@@ -194,8 +196,10 @@ describe('XO Socket.IO Real-Time Multiplayer Gameplay', () => {
 
   it('handles player resignation over Socket.IO', async () => {
     const resignMatchId = '44444444-4444-4444-8444-444444444444';
-    xoCoordinator.startMatch({
+    await xoCoordinator.startMatch({
       matchId: resignMatchId,
+      roomId: 'room-xo-multi-2',
+      gameId: '10000000-0000-0000-0000-000000000001',
       players: [
         { id: user1.id, displayName: user1.displayName, seat: 0 },
         { id: user2.id, displayName: user2.displayName, seat: 1 },
