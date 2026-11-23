@@ -373,6 +373,10 @@ export class ChessEngine implements GameDefinition<ChessState, ChessAction, Ches
     return state;
   }
 
+  public maskStateForPlayer(state: ChessState, playerId: string): ChessPublicState {
+    return this.getPublicState(state, playerId);
+  }
+
   public getPublicState(state: ChessState, _viewerUserId: string): ChessPublicState {
     const chess = new Chess(state.fen);
     const legalMoves =

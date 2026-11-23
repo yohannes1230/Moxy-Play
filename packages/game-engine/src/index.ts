@@ -41,14 +41,18 @@ export const GAME_REGISTRY: Readonly<Record<string, GameDefinition<unknown, unkn
   // 4. Connect Four (Standard 7x6)
   'connect-four:standard-7x6-v1': connectFourEngine,
   'connect-four': connectFourEngine,
+  connect4: connectFourEngine,
+  c4: connectFourEngine,
 
   // 5. Rock Paper Scissors (Cryptographic Commit/Reveal)
   'rock-paper-scissors:standard-commit-reveal-v1': rockPaperScissorsEngine,
   'rock-paper-scissors': rockPaperScissorsEngine,
+  rps: rockPaperScissorsEngine,
 
   // 6. Quick Trivia (Multi-Round Server-Authoritative)
   'quick-trivia:standard-5r-v1': quickTriviaEngine,
   'quick-trivia': quickTriviaEngine,
+  trivia: quickTriviaEngine,
 };
 
 export function getGameEngine(

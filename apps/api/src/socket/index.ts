@@ -19,7 +19,8 @@ import {
 import { type IMatchmakingService } from '../services/matchmaking.js';
 import { type IPresenceService, InMemoryPresenceService } from '../services/presence.js';
 import { xoCoordinator } from './xoCoordinator.js';
-import type { XOAction } from '@moxy-play/game-engine';
+import { MultiGameMatchCoordinator } from './multiGameCoordinator.js';
+import { type XOAction, xoEngine } from '@moxy-play/game-engine';
 
 export interface AuthenticatedSocketData {
   user?: {
@@ -44,6 +45,7 @@ export interface SetupSocketOptions {
   roomRepo?: IRoomRepository;
   matchmakingService?: IMatchmakingService;
   presenceService?: IPresenceService;
+  multiGameCoordinator?: MultiGameMatchCoordinator;
 }
 
 export function createSocketAuthMiddleware(
@@ -163,6 +165,7 @@ export function setupSocketIO(
   const roomRepo = options.roomRepo;
   const matchmakingService = options.matchmakingService;
   const presenceService = options.presenceService || new InMemoryPresenceService();
+  const multiGameCoordinator = options.multiGameCoordinator || new MultiGameMatchCoordinator();
 
   // Harden CORS: forbid wildcard in production
   const origins = corsOrigin === '*' ? false : corsOrigin.split(',').map((o) => o.trim());
@@ -623,14 +626,38 @@ export function setupSocketIO(
       }
 
       const p = rawPayload as { matchId?: string; lastKnownVersion?: number };
+      const matchId = p?.matchId || '';
+
+      const multiMatch = multiGameCoordinator.getMatch(matchId);
+      if (multiMatch) {
+        const publicState = multiGameCoordinator.getPublicState(matchId, user.userId);
+        socket.emit('match:resync_state', {
+          matchId,
+          stateVersion: multiMatch.state.stateVersion,
+          fullState: publicState,
+        });
+        return;
+      }
+
+      const xoMatch = xoCoordinator.getMatch(matchId);
+      if (xoMatch) {
+        const publicState = xoEngine.getPublicState(xoMatch, user.userId);
+        socket.emit('match:resync_state', {
+          matchId,
+          stateVersion: xoMatch.stateVersion,
+          fullState: publicState,
+        });
+        return;
+      }
+
       socket.emit('match:resync_state', {
-        matchId: p?.matchId || '',
+        matchId,
         stateVersion: p?.lastKnownVersion || 0,
         fullState: {},
       });
     });
 
-    // 8. Game Action Gateway (Pure game engines deferred to Stages 5 & 6)
+    // 8. Game Action Gateway (Multi-Game & XO Pure Engines)
     socket.on('game:action', async (rawEnvelope) => {
       if (isTokenExpired()) {
         handleExpiredSession();
@@ -649,6 +676,74 @@ export function setupSocketIO(
           return;
         }
 
+        // Multi-Game Match Coordination (Ludo, Chess, Connect 4, RPS, Trivia, XO)
+        const multiMatch = multiGameCoordinator.getMatch(parseResult.data.matchId);
+        if (multiMatch) {
+          const actionResult = await multiGameCoordinator.handleAction({
+            matchId: parseResult.data.matchId,
+            actorUserId: user.userId,
+            actionId: parseResult.data.actionId,
+            expectedVersion: parseResult.data.expectedVersion,
+            action: parseResult.data.action,
+          });
+
+          if (actionResult.success && actionResult.state) {
+            socket.emit('game:action_accepted', {
+              matchId: parseResult.data.matchId,
+              actionId: parseResult.data.actionId,
+              newVersion: actionResult.state.stateVersion,
+            });
+
+            io.to(`room:${parseResult.data.matchId}`).emit('game:state_updated', {
+              matchId: parseResult.data.matchId,
+              stateVersion: actionResult.state.stateVersion,
+              publicState: actionResult.publicState,
+            });
+
+            // Also emit directly to participating players via user channel
+            for (const p of multiMatch.players) {
+              const playerMaskedState = multiGameCoordinator.getPublicState(
+                parseResult.data.matchId,
+                p.id
+              );
+              io.to(`user:${p.id}`).emit('game:state_updated', {
+                matchId: parseResult.data.matchId,
+                stateVersion: actionResult.state.stateVersion,
+                publicState: playerMaskedState,
+              });
+            }
+
+            if (actionResult.state.status === 'COMPLETED') {
+              io.to(`room:${parseResult.data.matchId}`).emit('game:completed', {
+                matchId: parseResult.data.matchId,
+                result: actionResult.outcome || actionResult.state.outcome,
+                finalState: actionResult.publicState,
+              });
+              for (const p of multiMatch.players) {
+                const playerMaskedState = multiGameCoordinator.getPublicState(
+                  parseResult.data.matchId,
+                  p.id
+                );
+                io.to(`user:${p.id}`).emit('game:completed', {
+                  matchId: parseResult.data.matchId,
+                  result: actionResult.outcome || actionResult.state.outcome,
+                  finalState: playerMaskedState,
+                });
+              }
+            }
+            return;
+          }
+
+          socket.emit('game:action_rejected', {
+            matchId: parseResult.data.matchId,
+            actionId: parseResult.data.actionId,
+            code: actionResult.errorCode || 'INVALID_ACTION',
+            message: actionResult.errorMessage || 'Invalid action',
+          });
+          return;
+        }
+
+        // Dedicated XO Coordinator Fallback
         const activeMatch = xoCoordinator.getMatch(parseResult.data.matchId);
         if (activeMatch) {
           const actionResult = await xoCoordinator.handleAction({

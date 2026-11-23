@@ -221,6 +221,15 @@
 
 ---
 
+### ADR-022: Multi-Game Frontend UI Architecture & Server-Authoritative Socket Gateway
+
+- **Category:** Frontend Architecture & Real-Time Gateway
+- **Decision:** All 6 games are implemented as dedicated React components within the shared package `@moxy-play/game-ui` (`XOGameView`, `ConnectFourGameView`, `RPSGameView`, `TriviaGameView`, `ChessGameView`, `LudoGameView`), rendered dynamically inside the Telegram Mini App by `ActiveMatchView` in `apps/web`. Real-time multiplayer synchronization is coordinated server-side by `MultiGameMatchCoordinator` in `apps/api/src/socket/multiGameCoordinator.ts`. The coordinator interfaces with the pure engine `GAME_REGISTRY`, validates action envelopes, enforces monotonic version increments (`stateVersion`), rejects stale actions (`STALE_STATE`), persists match records and snapshots durably via `IMatchRepository`, and enforces per-player state masking (`getPublicState` / `maskStateForPlayer`) before broadcasting to `room:${matchId}` and direct `user:${playerId}` channels.
+- **Rationale:** Separates visual presentation from deterministic simulation rules, guarantees client responsiveness with optimistic UI interactions backed by authoritative validation, prevents state drift via monotonic version checks, and prevents information leakage in games with hidden knowledge (RPS and Quick Trivia).
+- **Specification Reference:** Spec v1.4 §7.2, §7.3, §10.1, §10.7, §12.2
+
+---
+
 ## 2. Proposed Architectural Enhancements (Pending Staged Approval)
 
 _The following items are proposals for future phases. They are NOT active requirements for the MVP launch._

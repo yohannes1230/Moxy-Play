@@ -351,10 +351,10 @@ describe('Player Baseline & Lobby Routes', () => {
       expect(body.catalogue).toBeInstanceOf(Array);
       expect(body.catalogue.length).toBe(6);
 
-      // Verify all games are explicitly indicated as PLANNED and not playable in Stage 3
+      // Verify all games are explicitly indicated as AVAILABLE and playable in Stage 7
       body.catalogue.forEach((game: { status: string; isPlayable: boolean }) => {
-        expect(game.status).toBe('PLANNED');
-        expect(game.isPlayable).toBe(false);
+        expect(game.status).toBe('AVAILABLE');
+        expect(game.isPlayable).toBe(true);
       });
 
       // Verify onboarding payload is present with terms placeholder

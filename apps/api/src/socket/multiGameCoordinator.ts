@@ -1,0 +1,391 @@
+import { randomInt } from 'node:crypto';
+import { getGameEngine, type GameDefinition, type ActionEnvelope } from '@moxy-play/game-engine';
+import {
+  type PlayerRef,
+  type IMatchRepository,
+  type GameOutcome,
+  InMemoryMatchRepository,
+} from '@moxy-play/shared';
+
+export interface ActiveMatchEntry {
+  readonly matchId: string;
+  readonly gameSlug: string;
+  readonly rulesetVersion: string;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  readonly engine: GameDefinition<any, any, any>;
+  readonly players: readonly PlayerRef[];
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  state: any;
+}
+
+export class MultiGameMatchCoordinator {
+  private readonly matches = new Map<string, ActiveMatchEntry>();
+  private readonly matchRepo: IMatchRepository;
+
+  constructor(matchRepo?: IMatchRepository) {
+    this.matchRepo = matchRepo || new InMemoryMatchRepository();
+  }
+
+  public startMatch(params: {
+    matchId: string;
+    gameSlug: string;
+    rulesetVersion?: string;
+    players: readonly PlayerRef[];
+    roomId?: string;
+    gameId?: string;
+    startingPlayerSeat?: number;
+    turnTimeoutSeconds?: number;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  }): any {
+    const {
+      matchId,
+      gameSlug,
+      rulesetVersion,
+      players,
+      roomId,
+      gameId,
+      startingPlayerSeat,
+      turnTimeoutSeconds,
+    } = params;
+
+    const engine = getGameEngine(gameSlug, rulesetVersion);
+    if (!engine) {
+      throw new Error(`Unsupported game slug or ruleset: ${gameSlug} (ruleset: ${rulesetVersion})`);
+    }
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const state = (engine as any).createInitialState(
+      players,
+      { rulesetVersion: rulesetVersion || 'v1', turnTimeoutSeconds: turnTimeoutSeconds || 15 },
+      {
+        matchId,
+        startingPlayerSeat: startingPlayerSeat ?? 0,
+        serverTimestampMs: Date.now(),
+      }
+    );
+
+    const entry: ActiveMatchEntry = {
+      matchId,
+      gameSlug,
+      rulesetVersion: rulesetVersion || 'v1',
+      engine,
+      players,
+      state,
+    };
+
+    this.matches.set(matchId, entry);
+
+    // Persist match durably in database repository (fire-and-forget background task)
+    this.matchRepo
+      .createMatch({
+        id: matchId,
+        roomId: roomId || '00000000-0000-0000-0000-000000000000',
+        gameId: gameId || '00000000-0000-0000-0000-000000000000',
+        rulesetVersion: rulesetVersion || 'v1',
+        stateVersion: 0,
+        activeDeadlineAt:
+          state && typeof state === 'object' && 'deadlineAtMs' in state && state.deadlineAtMs
+            ? new Date(state.deadlineAtMs as number)
+            : new Date(),
+      })
+      .then(() => this.matchRepo.saveSnapshot(matchId, 0, state))
+      .catch(() => {});
+
+    return state;
+  }
+
+  public getMatch(matchId: string): ActiveMatchEntry | undefined {
+    return this.matches.get(matchId);
+  }
+
+  public getPublicState(matchId: string, viewerUserId: string): unknown {
+    const entry = this.matches.get(matchId);
+    if (!entry) return null;
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    if (typeof (entry.engine as any).maskStateForPlayer === 'function') {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      return (entry.engine as any).maskStateForPlayer(entry.state, viewerUserId);
+    }
+    return entry.engine.getPublicState(entry.state, viewerUserId);
+  }
+
+  /**
+   * Restores match state from persisted database events (checkpoint/event reconstruction).
+   */
+  public async restoreMatch(
+    matchId: string,
+    gameSlug?: string,
+    players?: readonly PlayerRef[]
+  ): Promise<ActiveMatchEntry | null> {
+    if (this.matches.has(matchId)) {
+      return this.matches.get(matchId)!;
+    }
+
+    const matchRecord = await this.matchRepo.getMatch(matchId);
+    if (!matchRecord) {
+      return null;
+    }
+
+    const resolvedSlug = gameSlug || 'xo';
+    const engine = getGameEngine(resolvedSlug, matchRecord.rulesetVersion);
+    if (!engine) {
+      return null;
+    }
+
+    const snapshot = await this.matchRepo.getLatestSnapshot(matchId);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let state: any;
+
+    if (snapshot) {
+      state = snapshot.stateJson;
+    } else if (players) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      state = (engine as any).createInitialState(
+        players,
+        { rulesetVersion: matchRecord.rulesetVersion, turnTimeoutSeconds: 15 },
+        { matchId, startingPlayerSeat: 0, serverTimestampMs: matchRecord.startedAt.getTime() }
+      );
+    } else {
+      return null;
+    }
+
+    // Replay any events since the snapshot
+    const events = await this.matchRepo.getEvents(matchId);
+    for (const evt of events) {
+      if (evt.sequenceNumber > state.stateVersion) {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const envelope: ActionEnvelope<any> = {
+          actionId: evt.actionId,
+          actorType: evt.actorType,
+          actorUserId: evt.actorUserId,
+          clientAction: evt.payloadJson,
+          serverTimestampMs: evt.createdAt.getTime(),
+          expectedVersion: evt.sequenceNumber - 1,
+          entropy: [],
+        };
+        state = engine.reduce(state, envelope);
+      }
+    }
+
+    const entry: ActiveMatchEntry = {
+      matchId,
+      gameSlug: resolvedSlug,
+      rulesetVersion: matchRecord.rulesetVersion,
+      engine,
+      players: players || [],
+      state,
+    };
+
+    this.matches.set(matchId, entry);
+    return entry;
+  }
+
+  public async handleAction(params: {
+    matchId: string;
+    actorUserId: string;
+    actionId: string;
+    expectedVersion: number;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    action: any;
+  }): Promise<{
+    success: boolean;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    state?: any;
+    publicState?: unknown;
+    outcome?: GameOutcome | null;
+    errorCode?: string;
+    errorMessage?: string;
+  }> {
+    const { matchId, actorUserId, actionId, expectedVersion, action } = params;
+    let entry = this.matches.get(matchId);
+
+    if (!entry) {
+      entry = (await this.restoreMatch(matchId)) || undefined;
+    }
+
+    if (!entry) {
+      return {
+        success: false,
+        errorCode: 'MATCH_NOT_FOUND',
+        errorMessage: `Active match ${matchId} was not found`,
+      };
+    }
+
+    const { engine } = entry;
+    const currentState = entry.state;
+
+    if (currentState.stateVersion !== expectedVersion) {
+      return {
+        success: false,
+        errorCode: 'STALE_STATE',
+        errorMessage: `Expected state version ${expectedVersion}, but current version is ${currentState.stateVersion}`,
+      };
+    }
+
+    const validation = engine.validateAction(currentState, actorUserId, action);
+    if (!validation.valid) {
+      return {
+        success: false,
+        errorCode: validation.errorCode || 'INVALID_ACTION',
+        errorMessage: validation.errorMessage || 'Invalid action',
+      };
+    }
+
+    const sequenceNumber = currentState.stateVersion + 1;
+    const serverTimestampMs = Date.now();
+
+    // Persist event durably; enforces sequence uniqueness and action idempotency
+    try {
+      await this.matchRepo.recordEvent({
+        matchId,
+        sequenceNumber,
+        actionId,
+        actorType: 'PLAYER',
+        actorUserId,
+        eventType: action.type || 'ACTION',
+        payloadJson: action,
+      });
+    } catch (err: unknown) {
+      const dbErr = err as { code?: string; message?: string };
+      if (dbErr.code === '23505') {
+        return {
+          success: false,
+          errorCode: 'DUPLICATE_ACTION',
+          errorMessage: `Action ${actionId} was already processed for match ${matchId}`,
+        };
+      }
+      throw err;
+    }
+
+    // Generate authoritative server entropy if required (e.g. Ludo dice roll)
+    const entropy: { purpose: string; values: number[] }[] = [];
+    if (action.type === 'ROLL_DICE') {
+      // Unbiased cryptographically uniform roll 1..6
+      const roll = randomInt(1, 7);
+      entropy.push({ purpose: 'DICE_ROLL', values: [roll] });
+    }
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const envelope: ActionEnvelope<any> = {
+      actionId,
+      actorType: 'PLAYER',
+      actorUserId,
+      clientAction: action,
+      serverTimestampMs,
+      expectedVersion,
+      entropy,
+    };
+
+    const nextState = engine.reduce(currentState, envelope);
+    entry.state = nextState;
+
+    // If game ended, persist terminal status and snapshot
+    if (nextState.status === 'COMPLETED') {
+      const outcome = engine.getOutcome ? engine.getOutcome(nextState) : nextState.outcome;
+      await this.matchRepo.updateMatchStatus(
+        matchId,
+        nextState.stateVersion,
+        'COMPLETED',
+        outcome || null
+      );
+      await this.matchRepo.saveSnapshot(matchId, nextState.stateVersion, nextState);
+    }
+
+    const publicState = this.getPublicState(matchId, actorUserId);
+    const outcome = engine.getOutcome ? engine.getOutcome(nextState) : nextState.outcome;
+
+    return {
+      success: true,
+      state: nextState,
+      publicState,
+      outcome,
+    };
+  }
+
+  public async applyTimeout(params: {
+    matchId: string;
+    deadlineId: string;
+    turnVersion: number;
+    timedOutUserId?: string;
+  }): Promise<{
+    success: boolean;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    state?: any;
+    outcome?: GameOutcome | null;
+    errorCode?: string;
+    errorMessage?: string;
+  }> {
+    const { matchId, deadlineId, turnVersion, timedOutUserId } = params;
+    const entry = this.matches.get(matchId);
+    if (!entry) {
+      return {
+        success: false,
+        errorCode: 'MATCH_NOT_FOUND',
+        errorMessage: `Match ${matchId} not found`,
+      };
+    }
+
+    const { engine } = entry;
+    const currentState = entry.state;
+
+    // Prevent duplicate or stale timeouts
+    if (currentState.status !== 'IN_PROGRESS' || currentState.stateVersion !== turnVersion) {
+      return {
+        success: false,
+        errorCode: 'TIMEOUT_SUPERSEDED',
+        errorMessage: `Match version ${currentState.stateVersion} does not match timeout version ${turnVersion}`,
+      };
+    }
+
+    const sequenceNumber = currentState.stateVersion + 1;
+    const serverTimestampMs = Date.now();
+
+    const timeoutAction = {
+      type: 'TIMEOUT_EXPIRED',
+      userId: timedOutUserId || currentState.currentTurnPlayerId || '',
+      deadlineId,
+    };
+
+    await this.matchRepo.recordEvent({
+      matchId,
+      sequenceNumber,
+      actionId: `sys-timeout-${deadlineId}`,
+      actorType: 'SYSTEM',
+      actorUserId: '00000000-0000-0000-0000-000000000000',
+      eventType: 'TIMEOUT_EXPIRED',
+      payloadJson: timeoutAction,
+    });
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const envelope: ActionEnvelope<any> = {
+      actionId: `sys-timeout-${deadlineId}`,
+      actorType: 'SYSTEM',
+      actorUserId: '00000000-0000-0000-0000-000000000000',
+      clientAction: timeoutAction,
+      serverTimestampMs,
+      expectedVersion: turnVersion,
+      entropy: [],
+    };
+
+    const nextState = engine.reduce(currentState, envelope);
+    entry.state = nextState;
+
+    const outcome = engine.getOutcome ? engine.getOutcome(nextState) : nextState.outcome;
+    if (nextState.status === 'COMPLETED') {
+      await this.matchRepo.updateMatchStatus(
+        matchId,
+        nextState.stateVersion,
+        'COMPLETED',
+        outcome || null
+      );
+      await this.matchRepo.saveSnapshot(matchId, nextState.stateVersion, nextState);
+    }
+
+    return {
+      success: true,
+      state: nextState,
+      outcome,
+    };
+  }
+}

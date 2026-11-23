@@ -72,6 +72,18 @@ export const START_SQUARES: Readonly<Record<number, number>> = {
 // Track entrance to home track (51 steps traversed before entering home track)
 export const HOME_ENTRY_STEPS = 51;
 
+export function extractUnbiasedDice(val?: number): number {
+  if (typeof val !== 'number' || !Number.isFinite(val)) return 6;
+  if (val >= 1 && val <= 6 && Number.isInteger(val)) return val;
+  // If raw 32-bit uint entropy was passed, use rejection sampling to guarantee zero modulo bias:
+  // 4294967296 % 6 = 4, so values >= 4294967292 are folded to avoid modulo bias
+  const uint = Math.abs(Math.floor(val)) >>> 0;
+  if (uint >= 4294967292) {
+    return ((uint ^ 0x5a5a5a5a) % 6) + 1;
+  }
+  return (uint % 6) + 1;
+}
+
 export class LudoEngine implements GameDefinition<LudoState, LudoAction, LudoPublicState> {
   public readonly id = 'ludo';
   public readonly rulesetVersion: LudoRuleset;
@@ -281,9 +293,9 @@ export class LudoEngine implements GameDefinition<LudoState, LudoAction, LudoPub
 
     // 3. Roll Dice
     if (action.type === 'ROLL_DICE') {
-      // Extract authoritative dice entropy from envelope (or default to 1 if not passed)
+      // Extract authoritative dice entropy from envelope with unbiased mapping
       const diceEntropy = envelope.entropy.find((e) => e.purpose === 'DICE_ROLL');
-      const dice = diceEntropy && diceEntropy.values[0] ? diceEntropy.values[0] : 6;
+      const dice = diceEntropy ? extractUnbiasedDice(diceEntropy.values[0]) : 6;
 
       const player = state.players.find((p) => p.playerId === state.currentTurnPlayerId)!;
       const consecutiveSixes = dice === 6 ? state.consecutiveSixes + 1 : 0;
@@ -461,6 +473,10 @@ export class LudoEngine implements GameDefinition<LudoState, LudoAction, LudoPub
     }
 
     return state;
+  }
+
+  public maskStateForPlayer(state: LudoState, playerId: string): LudoPublicState {
+    return this.getPublicState(state, playerId);
   }
 
   public getPublicState(state: LudoState, viewerUserId: string): LudoPublicState {

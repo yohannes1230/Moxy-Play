@@ -328,6 +328,10 @@ export class XOEngine implements GameDefinition<XOState, XOAction, XOPublicState
     return state;
   }
 
+  public maskStateForPlayer(state: XOState, playerId: string): XOPublicState {
+    return this.getPublicState(state, playerId);
+  }
+
   public getPublicState(state: XOState, viewerUserId: string): XOPublicState {
     const legalActions = this.getLegalActions(state, viewerUserId);
 

@@ -10,7 +10,17 @@ import { JoinRoomModal } from './components/JoinRoomModal.js';
 import { RoomLobbyView } from './components/RoomLobbyView.js';
 import { ReadyCheckModal } from './components/ReadyCheckModal.js';
 import { ReconnectBanner } from './components/ReconnectBanner.js';
-import { Sparkles, Trophy, Loader2, AlertCircle, PlusCircle, LogIn, Users } from 'lucide-react';
+import { ActiveMatchView } from './components/ActiveMatchView.js';
+import {
+  Sparkles,
+  Trophy,
+  Loader2,
+  AlertCircle,
+  PlusCircle,
+  LogIn,
+  Users,
+  Play,
+} from 'lucide-react';
 import {
   loginWithTelegram,
   loginWithDevMock,
@@ -66,6 +76,12 @@ export const App: React.FC = () => {
     totalPlayers: number;
     hasConfirmed: boolean;
   } | null>(null);
+
+  // Active Match Arena State
+  const [activeMatch, setActiveMatch] = useState<{ matchId: string; gameSlug: string } | null>(
+    null
+  );
+  const matchedGameSlugRef = useRef<string>('xo');
 
   // Authenticate and load lobby
   const initializeAuth = useCallback(async () => {
@@ -193,6 +209,10 @@ export const App: React.FC = () => {
       (data: { matchId: string; readyPlayers: number; totalPlayers: number }) => {
         setReadyCheck((prev) => {
           if (!prev || prev.matchId !== data.matchId) return prev;
+          if (data.readyPlayers === data.totalPlayers) {
+            setActiveMatch({ matchId: data.matchId, gameSlug: matchedGameSlugRef.current });
+            return null;
+          }
           return {
             ...prev,
             readyPlayers: data.readyPlayers,
@@ -215,6 +235,7 @@ export const App: React.FC = () => {
   // Handle Matchmaking Quick Join
   const handleStartMatchmaking = (gameSlug: string) => {
     if (!socketRef.current) return;
+    matchedGameSlugRef.current = gameSlug;
     socketRef.current.emit('matchmaking:queue_join', { gameSlug });
     setSearchingQueue({
       gameSlug,
@@ -222,6 +243,17 @@ export const App: React.FC = () => {
       waitTimeSec: 5,
     });
     setSelectedGame(null);
+  };
+
+  // Launch Instant Match Session
+  const handleStartInstantMatch = (gameSlug: string) => {
+    matchedGameSlugRef.current = gameSlug;
+    const matchId = `match-${gameSlug}-${Date.now().toString(36)}`;
+    setActiveMatch({ matchId, gameSlug });
+    setSelectedGame(null);
+    if (socketRef.current) {
+      socketRef.current.emit('room:join', { roomId: matchId });
+    }
   };
 
   // Handle Matchmaking Leave
@@ -357,113 +389,126 @@ export const App: React.FC = () => {
       />
 
       <main className="flex-1 max-w-2xl w-full mx-auto px-4 py-6 space-y-6">
-        {/* Banner */}
-        <section className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-purple-900/60 via-slate-900/80 to-slate-900 border border-purple-500/20 p-5 shadow-xl">
-          <div className="relative z-10 space-y-2">
-            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-purple-500/20 text-purple-300 text-xs font-medium border border-purple-500/30">
-              <Sparkles className="w-3.5 h-3.5 text-purple-400" />
-              <span>Multiplayer Foundation Active (Stage 4)</span>
-            </div>
-            <h2 className="text-xl font-bold text-white tracking-tight">
-              Welcome to Moxy Play, {player.displayName}!
-            </h2>
-            <p className="text-xs text-slate-300 leading-relaxed max-w-md">
-              Create custom rooms, join by 6-character code, or jump into instant matchmaking with
-              5-second ready checks!
-            </p>
-          </div>
-          <div className="absolute right-3 -bottom-2 text-7xl opacity-15 select-none pointer-events-none">
-            🎮
-          </div>
-        </section>
-
-        {/* Quick Multiplayer Actions */}
-        <section className="flex gap-3">
-          <button
-            onClick={() => setShowCreateRoomModal(true)}
-            className="flex-1 py-3 px-4 rounded-2xl bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-semibold text-xs flex items-center justify-center gap-2 shadow-lg shadow-purple-900/30 transition active:scale-[0.98]"
-          >
-            <PlusCircle className="w-4 h-4" />
-            <span>Create Room</span>
-          </button>
-          <button
-            onClick={() => setShowJoinRoomModal(true)}
-            className="flex-1 py-3 px-4 rounded-2xl bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-slate-200 font-semibold text-xs flex items-center justify-center gap-2 transition active:scale-[0.98]"
-          >
-            <LogIn className="w-4 h-4 text-purple-400" />
-            <span>Join with Code</span>
-          </button>
-        </section>
-
-        {/* Active Searching Matchmaking Banner */}
-        {searchingQueue && (
-          <section className="p-4 rounded-2xl bg-purple-950/60 border border-purple-500/40 flex items-center justify-between shadow-lg animate-pulse">
-            <div className="flex items-center gap-3">
-              <Loader2 className="w-5 h-5 text-purple-400 animate-spin" />
-              <div>
-                <div className="font-bold text-sm text-white">Searching for Opponent...</div>
-                <div className="text-xs text-purple-300">
-                  Game: {searchingQueue.gameSlug.toUpperCase()} • ~{searchingQueue.waitTimeSec}s
-                  wait
-                </div>
-              </div>
-            </div>
-            <button
-              onClick={handleCancelMatchmaking}
-              className="py-1.5 px-3 rounded-lg bg-rose-600/30 hover:bg-rose-600/50 text-rose-300 border border-rose-500/50 text-xs font-semibold"
-            >
-              Cancel
-            </button>
-          </section>
-        )}
-
-        {/* Active Room Lobby View */}
-        {activeRoom && (
-          <RoomLobbyView
-            token={sessionToken!}
-            room={activeRoom}
-            roomCode={activeRoomCode ?? undefined}
-            inviteToken={activeInviteToken ?? undefined}
-            currentUserId={player.id}
-            onLeave={() => {
-              setActiveRoom(null);
-              setActiveRoomCode(null);
-              setActiveInviteToken(null);
-            }}
+        {activeMatch ? (
+          <ActiveMatchView
+            socket={socketRef.current}
+            matchId={activeMatch.matchId}
+            gameSlug={activeMatch.gameSlug}
+            myUserId={player.id}
+            myDisplayName={player.displayName}
+            onExitMatch={() => setActiveMatch(null)}
           />
-        )}
+        ) : (
+          <>
+            {/* Banner */}
+            <section className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-purple-900/60 via-slate-900/80 to-slate-900 border border-purple-500/20 p-5 shadow-xl">
+              <div className="relative z-10 space-y-2">
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-purple-500/20 text-purple-300 text-xs font-medium border border-purple-500/30">
+                  <Sparkles className="w-3.5 h-3.5 text-purple-400" />
+                  <span>Multiplayer Arena & Game UI Active (Stage 7)</span>
+                </div>
+                <h2 className="text-xl font-bold text-white tracking-tight">
+                  Welcome to Moxy Play, {player.displayName}!
+                </h2>
+                <p className="text-xs text-slate-300 leading-relaxed max-w-md">
+                  Jump into instant matchmaking, create custom rooms, or challenge opponents in
+                  Ludo, Chess, Connect Four, XO, RPS, and Quick Trivia!
+                </p>
+              </div>
+              <div className="absolute right-3 -bottom-2 text-7xl opacity-15 select-none pointer-events-none">
+                🎮
+              </div>
+            </section>
 
-        {/* Game Catalog */}
-        <section className="space-y-3">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Trophy className="w-4 h-4 text-purple-400" />
-              <h2 className="font-semibold text-sm text-slate-200 uppercase tracking-wider">
-                Multiplayer Game Roster
-              </h2>
-            </div>
-            <span className="text-xs text-slate-500">{catalogue.length} Games</span>
-          </div>
+            {/* Quick Multiplayer Actions */}
+            <section className="flex gap-3">
+              <button
+                onClick={() => setShowCreateRoomModal(true)}
+                className="flex-1 py-3 px-4 rounded-2xl bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-semibold text-xs flex items-center justify-center gap-2 shadow-lg shadow-purple-900/30 transition active:scale-[0.98]"
+              >
+                <PlusCircle className="w-4 h-4" />
+                <span>Create Room</span>
+              </button>
+              <button
+                onClick={() => setShowJoinRoomModal(true)}
+                className="flex-1 py-3 px-4 rounded-2xl bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-slate-200 font-semibold text-xs flex items-center justify-center gap-2 transition active:scale-[0.98]"
+              >
+                <LogIn className="w-4 h-4 text-purple-400" />
+                <span>Join with Code</span>
+              </button>
+            </section>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-            {catalogue.map((game) => (
-              <GameCard
-                key={game.slug}
-                game={{
-                  slug: game.slug,
-                  name: game.name,
-                  category: game.category,
-                  description: game.description,
-                  players: game.players,
-                  icon: game.icon,
-                  color: game.color,
-                  status: 'available',
+            {/* Active Searching Matchmaking Banner */}
+            {searchingQueue && (
+              <section className="p-4 rounded-2xl bg-purple-950/60 border border-purple-500/40 flex items-center justify-between shadow-lg animate-pulse">
+                <div className="flex items-center gap-3">
+                  <Loader2 className="w-5 h-5 text-purple-400 animate-spin" />
+                  <div>
+                    <div className="font-bold text-sm text-white">Searching for Opponent...</div>
+                    <div className="text-xs text-purple-300">
+                      Game: {searchingQueue.gameSlug.toUpperCase()} • ~{searchingQueue.waitTimeSec}s
+                      wait
+                    </div>
+                  </div>
+                </div>
+                <button
+                  onClick={handleCancelMatchmaking}
+                  className="py-1.5 px-3 rounded-lg bg-rose-600/30 hover:bg-rose-600/50 text-rose-300 border border-rose-500/50 text-xs font-semibold"
+                >
+                  Cancel
+                </button>
+              </section>
+            )}
+
+            {/* Active Room Lobby View */}
+            {activeRoom && (
+              <RoomLobbyView
+                token={sessionToken!}
+                room={activeRoom}
+                roomCode={activeRoomCode ?? undefined}
+                inviteToken={activeInviteToken ?? undefined}
+                currentUserId={player.id}
+                onLeave={() => {
+                  setActiveRoom(null);
+                  setActiveRoomCode(null);
+                  setActiveInviteToken(null);
                 }}
-                onSelect={(g) => setSelectedGame(g)}
               />
-            ))}
-          </div>
-        </section>
+            )}
+
+            {/* Game Catalog */}
+            <section className="space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Trophy className="w-4 h-4 text-purple-400" />
+                  <h2 className="font-semibold text-sm text-slate-200 uppercase tracking-wider">
+                    Multiplayer Game Roster
+                  </h2>
+                </div>
+                <span className="text-xs text-slate-500">{catalogue.length} Games</span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                {catalogue.map((game) => (
+                  <GameCard
+                    key={game.slug}
+                    game={{
+                      slug: game.slug,
+                      name: game.name,
+                      category: game.category,
+                      description: game.description,
+                      players: game.players,
+                      icon: game.icon,
+                      color: game.color,
+                      status: 'available',
+                    }}
+                    onSelect={(g) => setSelectedGame(g)}
+                  />
+                ))}
+              </div>
+            </section>
+          </>
+        )}
 
         {/* Selected Game Actions Modal */}
         {selectedGame && (
@@ -495,6 +540,13 @@ export const App: React.FC = () => {
                 >
                   <Users className="w-4 h-4" />
                   <span>Find Quick Match</span>
+                </button>
+                <button
+                  onClick={() => handleStartInstantMatch(selectedGame.slug)}
+                  className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 active:scale-[0.98] transition font-semibold text-sm text-white shadow-lg shadow-emerald-900/30 flex items-center justify-center gap-2"
+                >
+                  <Play className="w-4 h-4" />
+                  <span>Launch Match Arena</span>
                 </button>
                 <button
                   onClick={() => {

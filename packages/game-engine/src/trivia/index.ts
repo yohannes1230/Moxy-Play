@@ -440,6 +440,10 @@ export class QuickTriviaEngine implements GameDefinition<
     };
   }
 
+  public maskStateForPlayer(state: TriviaState, playerId: string): TriviaPublicState {
+    return this.getPublicState(state, playerId);
+  }
+
   public getPublicState(state: TriviaState, viewerUserId: string): TriviaPublicState {
     const question = state.questions[state.currentRoundIndex]!;
 

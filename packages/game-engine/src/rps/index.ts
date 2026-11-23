@@ -412,6 +412,10 @@ export class RockPaperScissorsEngine implements GameDefinition<
     return state;
   }
 
+  public maskStateForPlayer(state: RPSState, playerId: string): RPSPublicState {
+    return this.getPublicState(state, playerId);
+  }
+
   public getPublicState(state: RPSState, viewerUserId: string): RPSPublicState {
     const publicPlayers: RPSPublicPlayerState[] = state.players.map((p) => ({
       playerId: p.playerId,

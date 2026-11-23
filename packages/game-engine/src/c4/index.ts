@@ -332,6 +332,10 @@ export class ConnectFourEngine implements GameDefinition<C4State, C4Action, C4Pu
     return state;
   }
 
+  public maskStateForPlayer(state: C4State, playerId: string): C4PublicState {
+    return this.getPublicState(state, playerId);
+  }
+
   public getPublicState(state: C4State, viewerUserId: string): C4PublicState {
     return {
       matchId: state.matchId,
