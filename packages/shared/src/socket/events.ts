@@ -16,10 +16,18 @@ export interface ClientToServerEvents {
   'room:join': (payload: { roomId: string; password?: string }) => void;
   'room:leave': (payload: { roomId: string }) => void;
 
-  'match:resync': (payload: { matchId: string; lastKnownVersion: number }) => void;
+  'match:resync': (payload: { matchId: string; lastKnownVersion?: number }) => void;
 }
 
 export interface ServerToClientEvents {
+  'matchmaking:match_ready': (payload: {
+    matchId: string;
+    roomId: string;
+    gameSlug: string;
+    rulesetVersion: string;
+    players: unknown[];
+    initialState: unknown;
+  }) => void;
   'game:action_accepted': (payload: {
     matchId: string;
     actionId: string;

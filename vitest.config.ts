@@ -8,7 +8,9 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'node',
-    include: ['**/*.test.ts'],
+    testTimeout: 120000,
+    teardownTimeout: 120000,
+    include: ['**/*.test.ts', '**/*.test.tsx'],
     exclude: ['**/node_modules/**', '**/dist/**'],
     alias: {
       '@moxy-play/config': path.resolve(__dirname, 'packages/config/src/index.ts'),

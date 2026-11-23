@@ -36,11 +36,12 @@ export const ActiveMatchView: React.FC<ActiveMatchViewProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const actionCounterRef = useRef<number>(0);
+  const stateVersionRef = useRef<number>(0);
+  stateVersionRef.current = stateVersion;
 
   // Send action envelope through server-authoritative socket gateway
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const dispatchAction = useCallback(
-    (action: any) => {
+    (action: Record<string, unknown>) => {
       if (!socket) return;
       actionCounterRef.current += 1;
       const actionId = `act-${matchId}-${actionCounterRef.current}-${Date.now().toString(36)}`;
@@ -48,11 +49,11 @@ export const ActiveMatchView: React.FC<ActiveMatchViewProps> = ({
       socket.emit('game:action', {
         matchId,
         actionId,
-        expectedVersion: stateVersion,
+        expectedVersion: stateVersionRef.current,
         action,
       });
     },
-    [socket, matchId, stateVersion]
+    [socket, matchId]
   );
 
   // Handle Resign
@@ -67,13 +68,12 @@ export const ActiveMatchView: React.FC<ActiveMatchViewProps> = ({
     socket.emit('room:join', { roomId: matchId });
 
     // Request initial / resync state
-    socket.emit('match:resync', { matchId, lastKnownVersion: stateVersion });
+    socket.emit('match:resync', { matchId, lastKnownVersion: stateVersionRef.current });
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const handleStateUpdated = (data: {
       matchId: string;
       stateVersion: number;
-      publicState: any;
+      publicState: Record<string, unknown> | null;
     }) => {
       if (data.matchId === matchId) {
         setPublicState(data.publicState);
@@ -138,9 +138,26 @@ export const ActiveMatchView: React.FC<ActiveMatchViewProps> = ({
       socket.off('game:action_rejected', handleActionRejected);
       socket.off('match:resync_state', handleResyncState);
     };
-  }, [socket, matchId, stateVersion]);
+  }, [socket, matchId]);
 
-  // Fallback initial state placeholder if not yet synced from server
+  if (!publicState) {
+    return (
+      <div className="w-full flex flex-col items-center justify-center p-12 space-y-4">
+        <div className="w-8 h-8 rounded-full border-2 border-purple-500 border-t-transparent animate-spin" />
+        <div className="text-sm font-semibold text-slate-200">
+          Synchronizing match state with server...
+        </div>
+        <p className="text-xs text-slate-400">Loading authoritative match arena</p>
+        <button
+          onClick={onExitMatch}
+          className="mt-4 px-4 py-2 rounded-xl bg-slate-800 text-xs text-slate-300 hover:text-white border border-slate-700"
+        >
+          Cancel & Return to Lobby
+        </button>
+      </div>
+    );
+  }
+
   const isWinner = outcome?.winnerPlayerId === myUserId;
   const isDraw = outcome?.isDraw || false;
 
@@ -226,6 +243,7 @@ export const ActiveMatchView: React.FC<ActiveMatchViewProps> = ({
         {/* 3. Rock Paper Scissors */}
         {(gameSlug === 'rps' || gameSlug === 'rock-paper-scissors') && (
           <RPSGameView
+            matchId={matchId}
             phase={publicState?.phase || 'COMMIT'}
             currentRound={publicState?.currentRound || 1}
             roundsToWin={publicState?.roundsToWin || 2}

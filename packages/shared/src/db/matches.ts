@@ -1,7 +1,121 @@
 import { eq, asc, desc } from 'drizzle-orm';
+import postgres from 'postgres';
+import { drizzle } from 'drizzle-orm/postgres-js';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import * as schema from './schema.js';
 import type { ActorType } from '../types/index.js';
+
+export const KNOWN_GAMES: Record<
+  string,
+  {
+    id: string;
+    slug: string;
+    name: string;
+    description: string;
+    category: 'BOARD' | 'STRATEGY' | 'QUICK' | 'PARTY';
+    minPlayers: number;
+    maxPlayers: number;
+    rulesVersion: string;
+  }
+> = {
+  xo: {
+    id: '10000000-0000-0000-0000-000000000001',
+    slug: 'xo',
+    name: 'XO (Tic-Tac-Toe)',
+    description: 'Classic 3x3 Tic-Tac-Toe',
+    category: 'QUICK',
+    minPlayers: 2,
+    maxPlayers: 2,
+    rulesVersion: 'v1',
+  },
+  ludo: {
+    id: '10000000-0000-0000-0000-000000000002',
+    slug: 'ludo',
+    name: 'Ludo',
+    description: 'Classic Board Race Game',
+    category: 'BOARD',
+    minPlayers: 2,
+    maxPlayers: 4,
+    rulesVersion: 'standard-et-v1',
+  },
+  chess: {
+    id: '10000000-0000-0000-0000-000000000003',
+    slug: 'chess',
+    name: 'Chess',
+    description: 'Standard FIDE Chess',
+    category: 'STRATEGY',
+    minPlayers: 2,
+    maxPlayers: 2,
+    rulesVersion: 'standard-fide-v1',
+  },
+  'connect-four': {
+    id: '10000000-0000-0000-0000-000000000004',
+    slug: 'connect-four',
+    name: 'Connect Four',
+    description: '7x6 Vertical Disc Drop',
+    category: 'STRATEGY',
+    minPlayers: 2,
+    maxPlayers: 2,
+    rulesVersion: 'standard-7x6-v1',
+  },
+  connect4: {
+    id: '10000000-0000-0000-0000-000000000004',
+    slug: 'connect-four',
+    name: 'Connect Four',
+    description: '7x6 Vertical Disc Drop',
+    category: 'STRATEGY',
+    minPlayers: 2,
+    maxPlayers: 2,
+    rulesVersion: 'standard-7x6-v1',
+  },
+  c4: {
+    id: '10000000-0000-0000-0000-000000000004',
+    slug: 'connect-four',
+    name: 'Connect Four',
+    description: '7x6 Vertical Disc Drop',
+    category: 'STRATEGY',
+    minPlayers: 2,
+    maxPlayers: 2,
+    rulesVersion: 'standard-7x6-v1',
+  },
+  rps: {
+    id: '10000000-0000-0000-0000-000000000005',
+    slug: 'rps',
+    name: 'Rock Paper Scissors',
+    description: 'Dual-blind simultaneous moves',
+    category: 'QUICK',
+    minPlayers: 2,
+    maxPlayers: 2,
+    rulesVersion: 'standard-commit-reveal-v1',
+  },
+  trivia: {
+    id: '10000000-0000-0000-0000-000000000006',
+    slug: 'trivia',
+    name: 'Quick Trivia',
+    description: 'Fast-paced multiplayer trivia',
+    category: 'PARTY',
+    minPlayers: 2,
+    maxPlayers: 8,
+    rulesVersion: 'standard-5r-v1',
+  },
+};
+
+export async function ensureCanonicalGames(
+  clientOrUrl: ReturnType<typeof postgres> | string
+): Promise<void> {
+  const sql = typeof clientOrUrl === 'string' ? postgres(clientOrUrl, { max: 1 }) : clientOrUrl;
+  const canonicalList = Object.values(KNOWN_GAMES);
+  for (const g of canonicalList) {
+    await sql`
+      INSERT INTO games (id, slug, name, description, category, min_players, max_players, rules_version)
+      VALUES (${g.id}, ${g.slug}, ${g.name}, ${g.description}, ${g.category}, ${g.minPlayers}, ${g.maxPlayers}, ${g.rulesVersion})
+      ON CONFLICT (id) DO UPDATE SET slug = EXCLUDED.slug, name = EXCLUDED.name;
+    `;
+  }
+  if (typeof clientOrUrl === 'string') {
+    await sql.end();
+  }
+}
 
 export interface MatchRecord {
   id: string;
@@ -73,7 +187,36 @@ export interface IMatchRepository {
 }
 
 export class PostgresMatchRepository implements IMatchRepository {
-  constructor(private readonly db: NodePgDatabase<typeof schema>) {}
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private readonly db: any;
+  private readonly client?: ReturnType<typeof postgres>;
+  private readonly ownsClient: boolean = false;
+
+  constructor(
+    clientOrUrlOrDb: NodePgDatabase<typeof schema> | string | ReturnType<typeof postgres>
+  ) {
+    if (typeof clientOrUrlOrDb === 'string') {
+      this.client = postgres(clientOrUrlOrDb, { max: 5 });
+      this.db = drizzle(this.client, { schema });
+      this.ownsClient = true;
+    } else if (
+      clientOrUrlOrDb &&
+      typeof clientOrUrlOrDb === 'object' &&
+      'select' in clientOrUrlOrDb &&
+      typeof (clientOrUrlOrDb as unknown as Record<string, unknown>).select === 'function'
+    ) {
+      this.db = clientOrUrlOrDb;
+    } else {
+      this.client = clientOrUrlOrDb as ReturnType<typeof postgres>;
+      this.db = drizzle(this.client, { schema });
+    }
+  }
+
+  public async close(): Promise<void> {
+    if (this.ownsClient && this.client) {
+      await this.client.end();
+    }
+  }
 
   public async createMatch(input: CreateMatchInput): Promise<MatchRecord> {
     const [row] = await this.db

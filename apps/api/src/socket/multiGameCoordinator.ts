@@ -5,6 +5,7 @@ import {
   type IMatchRepository,
   type GameOutcome,
   InMemoryMatchRepository,
+  KNOWN_GAMES,
 } from '@moxy-play/shared';
 
 export interface ActiveMatchEntry {
@@ -127,7 +128,12 @@ export class MultiGameMatchCoordinator {
       return null;
     }
 
-    const resolvedSlug = gameSlug || 'xo';
+    let resolvedSlug = gameSlug;
+    if (!resolvedSlug) {
+      const gameEntry = Object.values(KNOWN_GAMES).find((g) => g.id === matchRecord.gameId);
+      resolvedSlug = gameEntry?.slug || 'xo';
+    }
+
     const engine = getGameEngine(resolvedSlug, matchRecord.rulesetVersion);
     if (!engine) {
       return null;
@@ -155,25 +161,58 @@ export class MultiGameMatchCoordinator {
     for (const evt of events) {
       if (evt.sequenceNumber > state.stateVersion) {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const rawPayload = evt.payloadJson as any;
+        const clientAction =
+          rawPayload && typeof rawPayload === 'object' && 'action' in rawPayload
+            ? rawPayload.action
+            : evt.payloadJson;
+        const serverTimestampMs =
+          rawPayload &&
+          typeof rawPayload === 'object' &&
+          typeof rawPayload.serverTimestampMs === 'number'
+            ? rawPayload.serverTimestampMs
+            : evt.createdAt.getTime();
+        const expectedVersion =
+          rawPayload &&
+          typeof rawPayload === 'object' &&
+          typeof rawPayload.expectedVersion === 'number'
+            ? rawPayload.expectedVersion
+            : evt.sequenceNumber - 1;
+        const entropy =
+          rawPayload && typeof rawPayload === 'object' && Array.isArray(rawPayload.entropy)
+            ? rawPayload.entropy
+            : [];
+
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const envelope: ActionEnvelope<any> = {
           actionId: evt.actionId,
           actorType: evt.actorType,
           actorUserId: evt.actorUserId,
-          clientAction: evt.payloadJson,
-          serverTimestampMs: evt.createdAt.getTime(),
-          expectedVersion: evt.sequenceNumber - 1,
-          entropy: [],
+          clientAction,
+          serverTimestampMs,
+          expectedVersion,
+          entropy,
         };
         state = engine.reduce(state, envelope);
       }
     }
+
+    const resolvedPlayers: readonly PlayerRef[] =
+      players ||
+      (Array.isArray(state?.players)
+        ? (state.players as readonly Record<string, unknown>[]).map((p, idx: number) => ({
+            id: (p.id as string) || (p.playerId as string) || `p-${idx + 1}`,
+            seat: typeof p.seat === 'number' ? p.seat : idx,
+            displayName: (p.displayName as string) || (p.name as string) || `Player ${idx + 1}`,
+          }))
+        : []);
 
     const entry: ActiveMatchEntry = {
       matchId,
       gameSlug: resolvedSlug,
       rulesetVersion: matchRecord.rulesetVersion,
       engine,
-      players: players || [],
+      players: resolvedPlayers,
       state,
     };
 
@@ -235,29 +274,6 @@ export class MultiGameMatchCoordinator {
     const sequenceNumber = currentState.stateVersion + 1;
     const serverTimestampMs = Date.now();
 
-    // Persist event durably; enforces sequence uniqueness and action idempotency
-    try {
-      await this.matchRepo.recordEvent({
-        matchId,
-        sequenceNumber,
-        actionId,
-        actorType: 'PLAYER',
-        actorUserId,
-        eventType: action.type || 'ACTION',
-        payloadJson: action,
-      });
-    } catch (err: unknown) {
-      const dbErr = err as { code?: string; message?: string };
-      if (dbErr.code === '23505') {
-        return {
-          success: false,
-          errorCode: 'DUPLICATE_ACTION',
-          errorMessage: `Action ${actionId} was already processed for match ${matchId}`,
-        };
-      }
-      throw err;
-    }
-
     // Generate authoritative server entropy if required (e.g. Ludo dice roll)
     const entropy: { purpose: string; values: number[] }[] = [];
     if (action.type === 'ROLL_DICE') {
@@ -277,7 +293,47 @@ export class MultiGameMatchCoordinator {
       entropy,
     };
 
-    const nextState = engine.reduce(currentState, envelope);
+    // Execute state reduction first; if reducer fails, do NOT record event or update state!
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let nextState: any;
+    try {
+      nextState = engine.reduce(currentState, envelope);
+    } catch (err: unknown) {
+      return {
+        success: false,
+        errorCode: 'REDUCER_ERROR',
+        errorMessage: err instanceof Error ? err.message : 'Reducer execution failed',
+      };
+    }
+
+    // Persist event durably with complete envelope metadata; enforces sequence uniqueness and action idempotency
+    try {
+      await this.matchRepo.recordEvent({
+        matchId,
+        sequenceNumber,
+        actionId,
+        actorType: 'PLAYER',
+        actorUserId,
+        eventType: action.type || 'ACTION',
+        payloadJson: {
+          action,
+          expectedVersion,
+          serverTimestampMs,
+          entropy,
+        },
+      });
+    } catch (err: unknown) {
+      const dbErr = err as { code?: string; message?: string };
+      if (dbErr.code === '23505') {
+        return {
+          success: false,
+          errorCode: 'DUPLICATE_ACTION',
+          errorMessage: `Action ${actionId} was already processed for match ${matchId}`,
+        };
+      }
+      throw err;
+    }
+
     entry.state = nextState;
 
     // If game ended, persist terminal status and snapshot

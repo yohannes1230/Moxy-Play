@@ -7,7 +7,9 @@ import type {
   ServerToClientEvents,
   IPlayerRepository,
   IRoomRepository,
+  IMatchRepository,
 } from '@moxy-play/shared';
+import { KNOWN_GAMES } from '@moxy-play/shared';
 import {
   joinRoomSchema,
   leaveRoomSchema,
@@ -15,6 +17,7 @@ import {
   clientActionEnvelopeSchema,
   readyConfirmSchema,
   readyDeclineSchema,
+  matchResyncSchema,
 } from '@moxy-play/validation';
 import { type IMatchmakingService } from '../services/matchmaking.js';
 import { type IPresenceService, InMemoryPresenceService } from '../services/presence.js';
@@ -43,6 +46,7 @@ export type MoxySocket = Socket<
 export interface SetupSocketOptions {
   playerRepo?: IPlayerRepository;
   roomRepo?: IRoomRepository;
+  matchRepo?: IMatchRepository;
   matchmakingService?: IMatchmakingService;
   presenceService?: IPresenceService;
   multiGameCoordinator?: MultiGameMatchCoordinator;
@@ -163,9 +167,11 @@ export function setupSocketIO(
 
   const playerRepo = options.playerRepo;
   const roomRepo = options.roomRepo;
+  const matchRepo = options.matchRepo;
   const matchmakingService = options.matchmakingService;
   const presenceService = options.presenceService || new InMemoryPresenceService();
-  const multiGameCoordinator = options.multiGameCoordinator || new MultiGameMatchCoordinator();
+  const multiGameCoordinator =
+    options.multiGameCoordinator || new MultiGameMatchCoordinator(matchRepo);
 
   // Harden CORS: forbid wildcard in production
   const origins = corsOrigin === '*' ? false : corsOrigin.split(',').map((o) => o.trim());
@@ -531,26 +537,55 @@ export function setupSocketIO(
           });
         }
 
-        // If all players confirmed, create room and transition to ready state
+        // If all players confirmed, create room, start match, and emit matchmaking:match_ready
         if (confirmRes.allReady) {
+          const fallbackGame = {
+            id: '10000000-0000-0000-0000-000000000001',
+            slug: 'xo',
+            rulesVersion: 'v1',
+          };
+          const gameDef =
+            (KNOWN_GAMES as Record<string, { id: string; slug: string; rulesVersion: string }>)[
+              session.gameSlug
+            ] ?? fallbackGame;
+          const gameId = gameDef.id;
+          let rulesetVersion = 'v1';
+          if (session.gameSlug === 'ludo') {
+            rulesetVersion = session.players.length === 2 ? 'quick-2p-v1' : 'standard-et-v1';
+          } else if (
+            session.gameSlug === 'connect-four' ||
+            session.gameSlug === 'connect4' ||
+            session.gameSlug === 'c4'
+          ) {
+            rulesetVersion = 'standard-7x6-v1';
+          } else if (session.gameSlug === 'rps' || session.gameSlug === 'rock-paper-scissors') {
+            rulesetVersion = 'standard-commit-reveal-v1';
+          } else if (session.gameSlug === 'trivia' || session.gameSlug === 'quick-trivia') {
+            rulesetVersion = 'standard-5r-v1';
+          } else if (session.gameSlug === 'chess') {
+            rulesetVersion = 'standard-fide-v1';
+          }
+
+          let roomId = session.matchId;
           if (roomRepo) {
             const host = session.players[0]!;
             const createRes = await roomRepo.createRoom({
-              gameId: '10000000-0000-0000-0000-000000000001',
+              gameId,
               hostUserId: host.userId,
               visibility: 'PUBLIC',
               maxPlayers: session.players.length,
             });
+            roomId = createRes.room.id;
 
             // Join the other players
             for (let i = 1; i < session.players.length; i++) {
               await roomRepo.joinRoom({
-                roomId: createRes.room.id,
+                roomId,
                 userId: session.players[i]!.userId,
               });
             }
 
-            const finalRoom = await roomRepo.getRoomById(createRes.room.id);
+            const finalRoom = await roomRepo.getRoomById(roomId);
             if (finalRoom) {
               for (const p of session.players) {
                 io.to(`user:${p.userId}`).emit('room:state_updated', {
@@ -561,6 +596,37 @@ export function setupSocketIO(
                 });
               }
             }
+          }
+
+          const coordinatorPlayers = session.players.map((p, idx) => ({
+            id: p.userId,
+            seat: idx,
+            displayName: p.displayName || `Player ${idx + 1}`,
+          }));
+
+          await multiGameCoordinator.startMatch({
+            matchId: session.matchId,
+            gameSlug: session.gameSlug,
+            rulesetVersion,
+            players: coordinatorPlayers,
+            roomId,
+            gameId,
+            startingPlayerSeat: 0,
+          });
+
+          for (const p of session.players) {
+            const initialPublicState = multiGameCoordinator.getPublicState(
+              session.matchId,
+              p.userId
+            );
+            io.to(`user:${p.userId}`).emit('matchmaking:match_ready', {
+              matchId: session.matchId,
+              roomId,
+              gameSlug: session.gameSlug,
+              rulesetVersion,
+              players: coordinatorPlayers,
+              initialState: initialPublicState,
+            });
           }
         }
       } catch (err) {
@@ -619,17 +685,43 @@ export function setupSocketIO(
     });
 
     // 7. Match Resync Gateway
-    socket.on('match:resync', (rawPayload) => {
+    socket.on('match:resync', async (rawPayload) => {
       if (isTokenExpired()) {
         handleExpiredSession();
         return;
       }
 
-      const p = rawPayload as { matchId?: string; lastKnownVersion?: number };
-      const matchId = p?.matchId || '';
+      const parseResult = matchResyncSchema.safeParse(rawPayload);
+      if (!parseResult.success) {
+        socket.emit('game:action_rejected', {
+          matchId: (rawPayload as { matchId?: string })?.matchId || '',
+          actionId: '',
+          code: 'VALIDATION_ERROR',
+          message: `Invalid match:resync payload: ${parseResult.error.issues.map((i) => i.message).join(', ')}`,
+        });
+        return;
+      }
 
-      const multiMatch = multiGameCoordinator.getMatch(matchId);
+      const { matchId } = parseResult.data;
+
+      let multiMatch = multiGameCoordinator.getMatch(matchId);
+      if (!multiMatch && matchRepo) {
+        const restored = await multiGameCoordinator.restoreMatch(matchId);
+        if (restored) multiMatch = restored;
+      }
+
       if (multiMatch) {
+        const isParticipant = multiMatch.players.some((p) => p.id === user.userId);
+        if (!isParticipant) {
+          socket.emit('game:action_rejected', {
+            matchId,
+            actionId: '',
+            code: 'UNAUTHORIZED_PARTICIPANT',
+            message: 'You are not an authorized participant in this match.',
+          });
+          return;
+        }
+
         const publicState = multiGameCoordinator.getPublicState(matchId, user.userId);
         socket.emit('match:resync_state', {
           matchId,
@@ -641,6 +733,17 @@ export function setupSocketIO(
 
       const xoMatch = xoCoordinator.getMatch(matchId);
       if (xoMatch) {
+        const isParticipant = xoMatch.players.some((p) => p.playerId === user.userId);
+        if (!isParticipant) {
+          socket.emit('game:action_rejected', {
+            matchId,
+            actionId: '',
+            code: 'UNAUTHORIZED_PARTICIPANT',
+            message: 'You are not an authorized participant in this match.',
+          });
+          return;
+        }
+
         const publicState = xoEngine.getPublicState(xoMatch, user.userId);
         socket.emit('match:resync_state', {
           matchId,
@@ -650,10 +753,11 @@ export function setupSocketIO(
         return;
       }
 
-      socket.emit('match:resync_state', {
+      socket.emit('game:action_rejected', {
         matchId,
-        stateVersion: p?.lastKnownVersion || 0,
-        fullState: {},
+        actionId: '',
+        code: 'MATCH_NOT_FOUND',
+        message: `Match ${matchId} was not found.`,
       });
     });
 
@@ -694,13 +798,18 @@ export function setupSocketIO(
               newVersion: actionResult.state.stateVersion,
             });
 
+            // Deliver spectator-masked state to shared room channel
+            const spectatorState = multiGameCoordinator.getPublicState(
+              parseResult.data.matchId,
+              '__spectator__'
+            );
             io.to(`room:${parseResult.data.matchId}`).emit('game:state_updated', {
               matchId: parseResult.data.matchId,
               stateVersion: actionResult.state.stateVersion,
-              publicState: actionResult.publicState,
+              publicState: spectatorState,
             });
 
-            // Also emit directly to participating players via user channel
+            // Deliver individualized player projections to user private channels
             for (const p of multiMatch.players) {
               const playerMaskedState = multiGameCoordinator.getPublicState(
                 parseResult.data.matchId,
@@ -714,10 +823,14 @@ export function setupSocketIO(
             }
 
             if (actionResult.state.status === 'COMPLETED') {
+              const spectatorFinal = multiGameCoordinator.getPublicState(
+                parseResult.data.matchId,
+                '__spectator__'
+              );
               io.to(`room:${parseResult.data.matchId}`).emit('game:completed', {
                 matchId: parseResult.data.matchId,
                 result: actionResult.outcome || actionResult.state.outcome,
-                finalState: actionResult.publicState,
+                finalState: spectatorFinal,
               });
               for (const p of multiMatch.players) {
                 const playerMaskedState = multiGameCoordinator.getPublicState(

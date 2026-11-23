@@ -21,5 +21,5 @@ export const readyDeclineSchema = z.object({
 
 export const matchResyncSchema = z.object({
   matchId: z.string().uuid(),
-  lastKnownVersion: z.number().int().nonnegative(),
+  lastKnownVersion: z.number().int().nonnegative().optional().default(0),
 });

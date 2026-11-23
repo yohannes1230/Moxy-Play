@@ -3,6 +3,7 @@ import React, { useState, useEffect } from 'react';
 export type RPSChoice = 'ROCK' | 'PAPER' | 'SCISSORS';
 
 export interface RPSGameViewProps {
+  matchId?: string;
   phase: 'COMMIT' | 'REVEAL' | 'RESOLVED';
   currentRound: number;
   roundsToWin: number;
@@ -28,7 +29,85 @@ export interface RPSGameViewProps {
   disabled?: boolean;
 }
 
-// Browser-compatible and Node-compatible SHA-256 commitment calculation
+// Memory fallback store for non-browser or storage-restricted environments
+const memorySecretStore = new Map<string, string>();
+
+function getSecretStorageKey(matchId: string | undefined, playerId: string, round: number): string {
+  return `moxy:rps:${matchId || 'default'}:${playerId}:${round}`;
+}
+
+export function getStoredRPSSecret(
+  matchId: string | undefined,
+  playerId: string,
+  round: number
+): { choice: RPSChoice; nonce: string; commitmentHash?: string } | null {
+  const key = getSecretStorageKey(matchId, playerId, round);
+  try {
+    const raw = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(key) : null;
+    if (raw) return JSON.parse(raw);
+  } catch {
+    // sessionStorage failed or blocked; fallback to memory store
+  }
+  const memRaw = memorySecretStore.get(key);
+  if (memRaw) {
+    try {
+      return JSON.parse(memRaw);
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export function saveStoredRPSSecret(
+  matchId: string | undefined,
+  playerId: string,
+  round: number,
+  secret: { choice: RPSChoice; nonce: string; commitmentHash?: string }
+): void {
+  const key = getSecretStorageKey(matchId, playerId, round);
+  const json = JSON.stringify(secret);
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem(key, json);
+    }
+  } catch {
+    // sessionStorage error fallback
+  }
+  memorySecretStore.set(key, json);
+}
+
+export function clearStoredRPSSecret(
+  matchId: string | undefined,
+  playerId: string,
+  round: number
+): void {
+  const key = getSecretStorageKey(matchId, playerId, round);
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem(key);
+    }
+  } catch {
+    // ignore
+  }
+  memorySecretStore.delete(key);
+}
+
+// Cryptographically secure 24-byte random nonce generator using Web Crypto
+export function generateSecureNonce(): string {
+  if (typeof globalThis !== 'undefined' && globalThis.crypto?.getRandomValues) {
+    const bytes = new Uint8Array(24);
+    globalThis.crypto.getRandomValues(bytes);
+    return Array.from(bytes)
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  }
+  throw new Error(
+    'CRYPTO_UNAVAILABLE: Web Crypto getRandomValues is required for secure nonce generation'
+  );
+}
+
+// Authoritative SHA-256 commitment calculation via Web Crypto subtle API (fails closed)
 export async function computeBrowserCommitment(choice: RPSChoice, nonce: string): Promise<string> {
   if (typeof globalThis !== 'undefined' && globalThis.crypto?.subtle) {
     const buffer = new TextEncoder().encode(`${choice}:${nonce}`);
@@ -36,10 +115,13 @@ export async function computeBrowserCommitment(choice: RPSChoice, nonce: string)
     const hashArray = Array.from(new Uint8Array(hashBuffer));
     return hashArray.map((b) => b.toString(16).padStart(2, '0')).join('');
   }
-  return `${choice}_${nonce}`;
+  throw new Error(
+    'CRYPTO_UNAVAILABLE: Web Crypto subtle.digest is required for SHA-256 RPS commitments'
+  );
 }
 
 export const RPSGameView: React.FC<RPSGameViewProps> = ({
+  matchId,
   phase,
   currentRound,
   roundsToWin,
@@ -59,18 +141,35 @@ export const RPSGameView: React.FC<RPSGameViewProps> = ({
   const myPlayer = players.find((p) => p.playerId === myPlayerId);
   const opponent = players.find((p) => p.playerId !== myPlayerId);
 
-  // When round changes, reset local selection
+  // Restore stored commitment on round mount or load
   useEffect(() => {
-    setSelectedChoice(null);
-    setLocalSecret(null);
-  }, [currentRound]);
+    const stored = getStoredRPSSecret(matchId, myPlayerId, currentRound);
+    if (stored) {
+      setLocalSecret({ choice: stored.choice, nonce: stored.nonce });
+      setSelectedChoice(stored.choice);
+    } else {
+      setSelectedChoice(null);
+      setLocalSecret(null);
+    }
+  }, [matchId, myPlayerId, currentRound]);
+
+  // Clean up completed round secrets from storage
+  useEffect(() => {
+    if (status === 'COMPLETED') {
+      clearStoredRPSSecret(matchId, myPlayerId, currentRound);
+    } else if (phase === 'RESOLVED') {
+      clearStoredRPSSecret(matchId, myPlayerId, currentRound);
+    }
+  }, [matchId, myPlayerId, currentRound, status, phase]);
 
   // Handle Commit Action
   const handleCommit = async (choice: RPSChoice) => {
     if (disabled || myPlayer?.hasCommitted) return;
     setSelectedChoice(choice);
-    const nonce = Math.random().toString(36).substring(2) + Date.now().toString(36);
+    const nonce = generateSecureNonce();
     const hash = await computeBrowserCommitment(choice, nonce);
+    const secret = { choice, nonce, commitmentHash: hash };
+    saveStoredRPSSecret(matchId, myPlayerId, currentRound, secret);
     setLocalSecret({ choice, nonce });
     onCommitChoice(hash, choice, nonce);
   };

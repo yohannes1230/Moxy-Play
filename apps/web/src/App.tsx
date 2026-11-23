@@ -209,16 +209,28 @@ export const App: React.FC = () => {
       (data: { matchId: string; readyPlayers: number; totalPlayers: number }) => {
         setReadyCheck((prev) => {
           if (!prev || prev.matchId !== data.matchId) return prev;
-          if (data.readyPlayers === data.totalPlayers) {
-            setActiveMatch({ matchId: data.matchId, gameSlug: matchedGameSlugRef.current });
-            return null;
-          }
           return {
             ...prev,
             readyPlayers: data.readyPlayers,
             totalPlayers: data.totalPlayers,
           };
         });
+      }
+    );
+
+    socket.on(
+      'matchmaking:match_ready',
+      (data: {
+        matchId: string;
+        roomId: string;
+        gameSlug: string;
+        rulesetVersion: string;
+        players: unknown[];
+        initialState: unknown;
+      }) => {
+        setSearchingQueue(null);
+        setReadyCheck(null);
+        setActiveMatch({ matchId: data.matchId, gameSlug: data.gameSlug });
       }
     );
 
@@ -245,15 +257,9 @@ export const App: React.FC = () => {
     setSelectedGame(null);
   };
 
-  // Launch Instant Match Session
+  // Launch Server-Authoritative Match Session via Matchmaking Queue
   const handleStartInstantMatch = (gameSlug: string) => {
-    matchedGameSlugRef.current = gameSlug;
-    const matchId = `match-${gameSlug}-${Date.now().toString(36)}`;
-    setActiveMatch({ matchId, gameSlug });
-    setSelectedGame(null);
-    if (socketRef.current) {
-      socketRef.current.emit('room:join', { roomId: matchId });
-    }
+    handleStartMatchmaking(gameSlug);
   };
 
   // Handle Matchmaking Leave

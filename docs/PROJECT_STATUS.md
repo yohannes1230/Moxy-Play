@@ -28,15 +28,15 @@
 | **Controlling Specification**  | **v1.4** (`MOXY_PLAY_ANTIGRAVITY_SPEC.md`)                                                                  |
 | **Working Branch**             | `feature/stage-7-game-ui-frontend`                                                                          |
 | **Clean Install Status**       | `pnpm install --frozen-lockfile` passed (Lockfile unchanged)                                                |
-| **Lint Status**                | `pnpm lint` passed with 0 errors / 0 warnings                                                               |
-| **Format Status**              | `pnpm format` passed (100% compliance with Prettier style)                                                  |
-| **Typecheck Status**           | 10/10 workspace projects passing strict `tsc --noEmit` (100%)                                               |
-| **Automated Tests**            | **272 passed \| 20 skipped \| 0 failed across 37 test suites** (100% test pass rate)                        |
+| **Lint Status**                | `pnpm lint` passed with **0 errors / 0 warnings**                                                           |
+| **Format Status**              | `pnpm format` passed (**100% compliance** with Prettier style)                                              |
+| **Typecheck Status**           | **10/10 workspace projects** passing strict `tsc --noEmit` (100%)                                           |
+| **Automated Tests**            | **298 passed \| 20 skipped \| 0 failed across 41 test suites** (100% test pass rate)                        |
 | **Headless Simulation Pass**   | **750/750 automated matches simulated; 100% deterministic replay pass rate; 0 state drift**                 |
 | **Live Database Verification** | 9/9 engine constraints verified on PostgreSQL 16 (Foreign keys, triggers, referral & player/room lifecycle) |
 | **Live Redis Verification**    | 10/10 service checks verified on Redis 7 (FIFO queues, atomic pop, multi-socket presence, grace period)     |
 | **Monorepo Build**             | 10/10 workspace projects and applications successfully compiled (including Vite production web build)       |
-| **Secret Scanning Status**     | ZERO secrets detected across full working tree and Git commit history                                       |
+| **Secret Scanning Status**     | **ZERO secrets** detected across full working tree and Git commit history (187 files scanned)               |
 | **Real-Money Gaming Status**   | **HARD-DISABLED** (`MVP_MONETIZATION_ENABLED = false`)                                                      |
 | **Repository Gitignore**       | Hardened and verified; `.env` strictly ignored; zero remote pushes                                          |
 
@@ -122,7 +122,53 @@
 
 ---
 
-## 5. Strict Scope & Security Invariants
+## 5. Stage 7 Remediation & Final Acceptance Evidence
+
+In response to the technical audit findings on the initial Stage 7 implementation, a focused remediation pass was executed:
+
+1. **Production Database Match Persistence (`PostgresMatchRepository`):**
+   - Configured `apps/api/src/server.ts` to instantiate and inject `PostgresMatchRepository` when `DATABASE_URL` is configured, with strict production enforcement (`PRODUCTION_DATABASE_REQUIRED`).
+   - Integrated `KNOWN_GAMES` canonical registry in `@moxy-play/shared` mapping all 6 official game slugs (`xo`, `ludo`, `chess`, `connect-four`, `rps`, `trivia`) to stable canonical UUIDs.
+   - Enforced prerequisite execution of `ensureCanonicalGames()` on database startup, guaranteeing foreign key integrity with zero zero-UUID placeholders (`00000000-0000-0000-0000-000000000000`).
+   - Built automated test suite `apps/api/src/socket/matchLifecycle.test.ts` (6/6 tests passing) verifying database persistence and canonical game linkages.
+
+2. **Server-Authoritative Match Creation & Lifecycle (`matchmaking:match_ready`):**
+   - Wired the ready-check confirmation handler in `apps/api/src/socket/index.ts` to create a real persistent room via `roomRepo.createRoom` upon mutual confirmation.
+   - Started authoritative match execution via `multiGameCoordinator.startMatch(matchId, gameSlug, players, rulesetVersion)`.
+   - Emitted canonical `matchmaking:match_ready` events with real database match IDs, initial public state, and participant rosters directly to each confirmed player's private channel (`user:${userId}`).
+   - Eliminated premature transitions and fake frontend match IDs (`match-${Date.now()}`) in `apps/web/src/App.tsx`; "Instant Play" delegates to server matchmaking.
+
+3. **Durable Action Replay & Deterministic State Recovery (Entropy Preservation):**
+   - Refactored `apps/api/src/socket/multiGameCoordinator.ts` to generate authoritative entropy _before_ reducer state transition.
+   - Persisted complete action execution metadata in `game_events.payload` (`{ action, expectedVersion, serverTimestampMs, entropy }`).
+   - Replay mechanism in `restoreMatch(matchId)` extracts the original server entropy and timestamp from historical event records, reconstructing exact state without re-generating random values.
+   - Verified with test suite `apps/api/src/socket/durableRecovery.test.ts` (3/3 tests passing).
+
+4. **Resync Gateway Validation, Authorization & State Concealment:**
+   - Validated `match:resync` payloads using `matchResyncSchema` in `@moxy-play/validation` (enforcing valid UUID format and optional `lastKnownVersion`).
+   - Enforced participant membership verification; unauthorized sockets requesting match state receive `UNAUTHORIZED_PARTICIPANT` rejection.
+   - Applied player-specific masking via `engine.maskStateForPlayer` before returning `match:resync_state`, concealing hidden knowledge (RPS commitments and Trivia answers).
+   - Emitted spectator-masked states to shared room channels and individualized states to private `user:${playerId}` channels.
+   - Verified with test suite `apps/api/src/socket/resyncAuth.test.ts` (6/6 tests passing).
+
+5. **Cryptographic Hardening for Rock Paper Scissors (`RPSGameView`):**
+   - Upgraded nonce generation to use `globalThis.crypto.getRandomValues(new Uint8Array(24))` producing 48-character hex strings.
+   - Enforced mandatory fail-closed policy: if Web Crypto API is unavailable, commitment generation throws `INSECURE_CONTEXT_CRYPTO_REQUIRED` rather than falling back to pseudo-random strings.
+   - Scoped client-side secret storage (`sessionStorage` with in-memory fallback) keyed by `moxy:rps:${matchId}:${playerId}:${currentRound}` across browser tab reloads.
+
+6. **Complete 15x15 Interactive Ludo Board View (`LudoGameView`):**
+   - Implemented full 15x15 visual grid board in `packages/game-ui/src/LudoGameView.tsx` with all 4 colored home quadrants (Red, Green, Yellow, Blue).
+   - Accurately mapped all 52 track cells to row/column grid coordinates, 8 designated safe squares with shield icons, 4 colored home stretches, and center triumphal finish zone.
+   - Provided interactive cell pulse highlights and token click-to-move triggers on both the board cells and mobile-friendly quick-select token cards.
+   - Full test coverage in `packages/game-ui/src/interactiveUi.test.ts` (11/11 tests passing) and `gameUi.test.ts` (10/10 tests passing).
+
+7. **Frontend State Synchronization & Stable Socket Listeners:**
+   - Updated `apps/web/src/components/ActiveMatchView.tsx` to display a clean loading spinner ("Synchronizing match state with server...") until authoritative public state is received.
+   - Stabilized Socket.IO listener registration by referencing `stateVersionRef = useRef(0)` and removing `stateVersion` from the `useEffect` dependency array, eliminating listener churn.
+
+---
+
+## 6. Strict Scope & Security Invariants
 
 - **Monetization Invariant:** `MVP_MONETIZATION_ENABLED = false` remains active. All financial methods fast-fail.
 - **Git Restrictions:** Zero remote pushes (`git push` strictly forbidden).

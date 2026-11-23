@@ -5,10 +5,13 @@ import { loadEnv } from '@moxy-play/config';
 import {
   type IPlayerRepository,
   type IRoomRepository,
+  type IMatchRepository,
   PostgresPlayerRepository,
   InMemoryPlayerRepository,
   PostgresRoomRepository,
   InMemoryRoomRepository,
+  PostgresMatchRepository,
+  InMemoryMatchRepository,
 } from '@moxy-play/shared';
 import { healthRoutes } from './routes/health.js';
 import { authRoutes } from './routes/auth.js';
@@ -24,12 +27,18 @@ import { RedisPresenceService } from './services/redisPresence.js';
 export interface BuildServerOptions {
   playerRepo?: IPlayerRepository;
   roomRepo?: IRoomRepository;
+  matchRepo?: IMatchRepository;
   matchmakingService?: IMatchmakingService;
   presenceService?: IPresenceService;
 }
 
 export async function buildServer(options: BuildServerOptions = {}) {
   const env = loadEnv();
+
+  // Fail safely in production if DATABASE_URL is missing
+  if (env.NODE_ENV === 'production' && !env.DATABASE_URL) {
+    throw new Error('PRODUCTION_DATABASE_REQUIRED: DATABASE_URL must be configured in production');
+  }
 
   const app = fastify({
     logger: {
@@ -52,6 +61,12 @@ export async function buildServer(options: BuildServerOptions = {}) {
       ? new PostgresRoomRepository(env.DATABASE_URL)
       : new InMemoryRoomRepository());
 
+  const matchRepo =
+    options.matchRepo ||
+    (env.DATABASE_URL
+      ? new PostgresMatchRepository(env.DATABASE_URL)
+      : new InMemoryMatchRepository());
+
   const matchmakingService =
     options.matchmakingService ||
     (env.REDIS_URL && env.NODE_ENV !== 'test'
@@ -66,6 +81,7 @@ export async function buildServer(options: BuildServerOptions = {}) {
 
   app.decorate('playerRepo', playerRepo);
   app.decorate('roomRepo', roomRepo);
+  app.decorate('matchRepo', matchRepo);
 
   // Attach Authentication and Authorization Hooks
   const { authenticate, requireActivePlayer } = createAuthHooks({
@@ -96,10 +112,11 @@ export async function buildServer(options: BuildServerOptions = {}) {
   await app.register(lobbyRoutes, { prefix: '/api/v1/lobby' });
   await app.register(roomRoutes, { prefix: '/api/v1/rooms' });
 
-  // Attach Socket.IO with hardened CORS origin, playerRepo, roomRepo, and matchmaking
+  // Attach Socket.IO with hardened CORS origin, playerRepo, roomRepo, matchRepo, and matchmaking
   const io = setupSocketIO(app.server, env.CORS_ORIGIN, {
     playerRepo,
     roomRepo,
+    matchRepo,
     matchmakingService,
     presenceService,
   });

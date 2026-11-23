@@ -1,8 +1,8 @@
 # MOXY PLAY — ARCHITECTURAL & PRODUCT DECISIONS REGISTER
 
 **Document Reference:** `docs/DECISIONS.md`  
-**Current Version:** 1.2  
-**Last Updated:** 22 November 2026  
+**Current Version:** 1.3  
+**Last Updated:** 23 November 2026  
 **Status:** Active Governance Document
 
 ---
@@ -227,6 +227,60 @@
 - **Decision:** All 6 games are implemented as dedicated React components within the shared package `@moxy-play/game-ui` (`XOGameView`, `ConnectFourGameView`, `RPSGameView`, `TriviaGameView`, `ChessGameView`, `LudoGameView`), rendered dynamically inside the Telegram Mini App by `ActiveMatchView` in `apps/web`. Real-time multiplayer synchronization is coordinated server-side by `MultiGameMatchCoordinator` in `apps/api/src/socket/multiGameCoordinator.ts`. The coordinator interfaces with the pure engine `GAME_REGISTRY`, validates action envelopes, enforces monotonic version increments (`stateVersion`), rejects stale actions (`STALE_STATE`), persists match records and snapshots durably via `IMatchRepository`, and enforces per-player state masking (`getPublicState` / `maskStateForPlayer`) before broadcasting to `room:${matchId}` and direct `user:${playerId}` channels.
 - **Rationale:** Separates visual presentation from deterministic simulation rules, guarantees client responsiveness with optimistic UI interactions backed by authoritative validation, prevents state drift via monotonic version checks, and prevents information leakage in games with hidden knowledge (RPS and Quick Trivia).
 - **Specification Reference:** Spec v1.4 §7.2, §7.3, §10.1, §10.7, §12.2
+
+---
+
+### ADR-023: Canonical Game Registry & Production Match Database Foreign Keys
+
+- **Category:** Database Architecture & Data Integrity
+- **Decision:** All official games are catalogued in `KNOWN_GAMES` (`packages/shared/src/db/matches.ts`) mapping stable canonical UUIDs to game slugs (`xo`, `ludo`, `chess`, `connect-four`, `rps`, `trivia`). On application startup, `ensureCanonicalGames()` guarantees these records exist in PostgreSQL. In production, `PostgresMatchRepository` is mandated (`PRODUCTION_DATABASE_REQUIRED`); passing zero-UUID placeholders (`00000000-0000-0000-0000-000000000000`) is strictly prohibited. Every match creation explicitly references an active database room foreign key.
+- **Rationale:** Satisfies PostgreSQL foreign key constraints (`fk_matches_game_id`, `fk_matches_room_id`), prevents runtime database insertion errors, and ensures relational integrity for history and analytics.
+- **Specification Reference:** Spec v1.4 §11.1
+
+---
+
+### ADR-024: Server-Authoritative Ready-Check Match Activation (`matchmaking:match_ready`)
+
+- **Category:** Multiplayer Lifecycle & Gateway Architecture
+- **Decision:** Upon mutual confirmation of all matched players in `matchmaking:ready_confirm`, the server creates a persistent database room via `roomRepo.createRoom()`, boots the match in `MultiGameMatchCoordinator`, and emits `matchmaking:match_ready` containing the authoritative `matchId`, `gameSlug`, `initialState`, and `players` list directly to each participant's private channel (`user:${p.userId}`). The frontend Mini App transitions to `ActiveMatchView` exclusively upon receipt of `matchmaking:match_ready`. Client-generated temporary IDs (`match-${Date.now()}`) and premature transitions are completely eliminated.
+- **Rationale:** Prevents race conditions where clients render unbacked match screens before backend initialization, guarantees that every active match is bound to a valid database entity, and preserves clean lifecycle state transitions.
+- **Specification Reference:** Spec v1.4 §10.6A, §12.2
+
+---
+
+### ADR-025: Authoritative Event Sourcing Metadata & Deterministic State Reconstruction
+
+- **Category:** Game Engine & Durability Architecture
+- **Decision:** In `MultiGameMatchCoordinator.handleAction()`, server entropy (`envelope.entropy`) and server timestamps (`envelope.serverTimestampMs`) are computed _prior_ to reducer execution. When logging actions via `matchRepo.recordEvent()`, the event payload encapsulates `{ action, expectedVersion, serverTimestampMs, entropy }`. When restoring matches via `restoreMatch(matchId)`, the coordinator replays historical events using the persisted entropy and timestamp, resolving the appropriate engine definition dynamically from `matchRecord.gameId` via `KNOWN_GAMES`.
+- **Rationale:** Ensures 100% deterministic state reconstruction during recovery, eliminates state drift on recovery from re-generated random values, and guarantees that server crashes or node restarts leave match state completely recoverable.
+- **Specification Reference:** Spec v1.4 §10.2, §11.1
+
+---
+
+### ADR-026: Authoritative Resync Validation, Participant Access Control & Private State Masking
+
+- **Category:** Network Protocol & Information Security
+- **Decision:** Client resync requests (`match:resync`) must strictly validate against `matchResyncSchema` (UUID format for `matchId`, optional integer `lastKnownVersion`). The server verifies that the requesting socket's authenticated user ID belongs to the match's roster; unauthorized sockets receive `UNAUTHORIZED_PARTICIPANT`. Prior to emitting `match:resync_state`, the match coordinator executes `engine.maskStateForPlayer(state, playerId)` so that hidden information (RPS choice secrets, active Trivia answers) is never revealed.
+- **Rationale:** Prevents unauthorized eavesdropping on game states, eliminates information leaks of hidden gameplay knowledge across sockets, and prevents malformed payload attacks.
+- **Specification Reference:** Spec v1.4 §10.6, §10.7, §12.2
+
+---
+
+### ADR-027: Mandatory Web Crypto Nonce Generation & Client Secret Protection for RPS
+
+- **Category:** Application Security & Fair Play
+- **Decision:** Client-side commitment nonces in `RPSGameView` are generated strictly using `globalThis.crypto.getRandomValues(new Uint8Array(24))` (48-character hex string). In environments lacking standard Web Crypto API, commitment generation fails closed with `INSECURE_CONTEXT_CRYPTO_REQUIRED`. Secret choices and nonces awaiting reveal are stored in browser `sessionStorage` scoped by match, player, and round (`moxy:rps:${matchId}:${playerId}:${currentRound}`), surviving accidental Mini App reloads without exposing plaintext secrets to other tabs or permanent storage.
+- **Rationale:** Eliminates cryptographic vulnerabilities from predictable PRNGs (`Math.random()`), prevents choice front-running, and protects player moves during mobile network blips.
+- **Specification Reference:** Spec v1.4 §10.7
+
+---
+
+### ADR-028: Complete 15x15 Interactive Ludo Grid & State Synchronization UX
+
+- **Category:** Frontend UI/UX Architecture
+- **Decision:** The Ludo frontend component (`LudoGameView`) provides a complete 15x15 grid layout with accurately mapped coordinates for all 52 track cells, 8 designated safe squares with shield indicators, 4 colored home stretches, and central triumph zone. Movable tokens are visually highlighted with pulse animations and support click-to-move directly on board cells and via quick-select mobile cards. In `ActiveMatchView`, a synchronization spinner is displayed until the authoritative server state arrives, and socket listener callbacks utilize stable refs to eliminate component re-subscription churn.
+- **Rationale:** Delivers an authentic, high-quality Ethiopian Ludo experience compliant with regional rulesets, eliminates layout rendering discrepancies, and prevents UI flickering during WebSocket reconnects.
+- **Specification Reference:** Spec v1.4 §7.2, §10.7
 
 ---
 
