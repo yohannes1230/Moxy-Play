@@ -1,9 +1,9 @@
 # MOXY PLAY — REQUIREMENTS TRACEABILITY MATRIX
 
 **Document Reference:** `docs/REQUIREMENTS_TRACEABILITY.md`  
-**Current Version:** 2.0  
-**Last Updated:** 23 November 2026  
-**Status:** Stage 7 Implemented & Verified — Full Multi-Game Persistence Hardening & Socket Verification Complete
+**Current Version:** 2.1  
+**Last Updated:** 25 November 2026  
+**Status:** Stage 7 Atomic Persistence Finalized & Verified — Live PostgreSQL 16.15 & Redis 7.4.12 (346/346 Tests Passed)
 
 ---
 
@@ -65,3 +65,6 @@ Every architectural and functional requirement is assigned a unique identifier, 
 | **DURABLE-001**   | Lifecycle   | Truly synchronous match persistence: `await createMatch()` and `saveSnapshot()` before memory registration, fast-fail on error                | Spec v1.4 §10.6A, §11.1   |    P0    | `apps/api/src/socket/multiGameCoordinator.ts`, `apps/api/src/socket/index.ts` | `apps/api/src/socket/postgresRecovery.integration.test.ts` (fail-closed test), `matchLifecycle.test.ts`  | `VERIFIED` |
 | **PGRECOV-001**   | Durability  | PostgreSQL 16 recovery verification across all 6 games: XO, Ludo (dice entropy), Chess (history/clocks), C4, RPS, Trivia                      | Spec v1.4 §10.2, §11.1    |    P0    | `apps/api/src/socket/postgresRecovery.integration.test.ts`                    | `apps/api/src/socket/postgresRecovery.integration.test.ts` (8 tests live on PG16)                        | `VERIFIED` |
 | **DELIVERY-001**  | Socket      | Socket.IO player-specific delivery & concealment verification: 2 participants + 1 outsider, secret masking, room channel spectator safety     | Spec v1.4 §10.7, §12.2    |    P0    | `apps/api/src/socket/playerSocketDelivery.test.ts`                            | `apps/api/src/socket/playerSocketDelivery.test.ts` (4 network tests passed)                              | `VERIFIED` |
+| **ATOMIC-001**    | Persistence | Atomic match + initial snapshot creation (`createMatchWithInitialSnapshot`) in one PostgreSQL transaction with full rollback on failure       | Spec v1.4 §10.6A, §11.1   |    P0    | `packages/shared/src/db/matches.ts`, `multiGameCoordinator.ts`                | `apps/api/src/socket/postgresAtomicPersistence.integration.test.ts` (4 tests live on PG 16.15)           | `VERIFIED` |
+| **ATOMIC-002**    | Persistence | Atomic event insertion + conditional `matches.state_version` advancement in one PG transaction; concurrent race serialization & rollback      | Spec v1.4 §10.2, §11.1    |    P0    | `packages/shared/src/db/matches.ts`, `multiGameCoordinator.ts`                | `apps/api/src/socket/postgresAtomicPersistence.integration.test.ts` (2 tests live on PG 16.15)           | `VERIFIED` |
+| **IDENTITY-001**  | Integrity   | Canonical `gameSlug` ↔ `gameId` consistency validation (`resolveCanonicalGame`), explicit rejection of unsupported games (zero XO fallback)   | Spec v1.4 §10.7, §11.1    |    P1    | `packages/shared/src/db/matches.ts`, `apps/api/src/socket/index.ts`           | `apps/api/src/socket/canonicalIdentity.test.ts` (4 tests), `postgresRecovery.integration.test.ts` (8)    | `VERIFIED` |

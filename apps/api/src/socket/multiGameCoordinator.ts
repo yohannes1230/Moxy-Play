@@ -6,6 +6,7 @@ import {
   type GameOutcome,
   InMemoryMatchRepository,
   KNOWN_GAMES,
+  resolveCanonicalGame,
 } from '@moxy-play/shared';
 
 export interface ActiveMatchEntry {
@@ -81,6 +82,16 @@ export class MultiGameMatchCoordinator {
       throw new Error('INVALID_PLAYERS: At least one player is required');
     }
 
+    const canonicalGame = resolveCanonicalGame(gameSlug);
+    if (!canonicalGame) {
+      throw new Error(`UNSUPPORTED_GAME: Unknown game slug '${gameSlug}'`);
+    }
+    if (canonicalGame.id !== gameId) {
+      throw new Error(
+        `GAME_IDENTITY_MISMATCH: gameSlug '${gameSlug}' resolves to canonical gameId '${canonicalGame.id}', but received '${gameId}'`
+      );
+    }
+
     const engine = getGameEngine(gameSlug, rulesetVersion);
     if (!engine) {
       throw new Error(`Unsupported game slug or ruleset: ${gameSlug} (ruleset: ${rulesetVersion})`);
@@ -105,18 +116,18 @@ export class MultiGameMatchCoordinator {
         ? new Date((state as Record<string, unknown>).deadlineAtMs as number)
         : new Date(Date.now() + (turnTimeoutSeconds || 15) * 1000);
 
-    // Persist match record in database repository (propagating errors if failed)
-    await this.matchRepo.createMatch({
-      id: matchId,
-      roomId,
-      gameId,
-      rulesetVersion,
-      stateVersion: 0,
-      activeDeadlineAt,
-    });
-
-    // Persist initial state snapshot
-    await this.matchRepo.saveSnapshot(matchId, 0, state);
+    // Atomically persist match record and initial snapshot in one transaction
+    await this.matchRepo.createMatchWithInitialSnapshot(
+      {
+        id: matchId,
+        roomId,
+        gameId,
+        rulesetVersion,
+        stateVersion: 0,
+        activeDeadlineAt,
+      },
+      state
+    );
 
     // Only register in active in-memory match map after durable persistence succeeds
     const entry: ActiveMatchEntry = {
@@ -354,11 +365,12 @@ export class MultiGameMatchCoordinator {
       };
     }
 
-    // Persist event durably with complete envelope metadata; enforces sequence uniqueness and action idempotency
+    // Persist event durably with complete envelope metadata; enforces sequence uniqueness, action idempotency, and atomic version advancement
     try {
       await this.matchRepo.recordEvent({
         matchId,
         sequenceNumber,
+        expectedVersion,
         actionId,
         actorType: 'PLAYER',
         actorUserId,
@@ -371,12 +383,32 @@ export class MultiGameMatchCoordinator {
         },
       });
     } catch (err: unknown) {
-      const dbErr = err as { code?: string; message?: string };
+      const dbErr = err as {
+        code?: string;
+        constraint_name?: string;
+        constraint?: string;
+        message?: string;
+      };
       if (dbErr.code === '23505') {
+        const constraint = dbErr.constraint_name || dbErr.constraint || '';
+        if (constraint.includes('uq_match_sequence')) {
+          return {
+            success: false,
+            errorCode: 'STALE_STATE',
+            errorMessage: `Concurrent or duplicate sequence ${sequenceNumber} for match ${matchId}`,
+          };
+        }
         return {
           success: false,
           errorCode: 'DUPLICATE_ACTION',
           errorMessage: `Action ${actionId} was already processed for match ${matchId}`,
+        };
+      }
+      if (dbErr.code === 'STALE_VERSION') {
+        return {
+          success: false,
+          errorCode: 'STALE_STATE',
+          errorMessage: dbErr.message || `Stale state version for match ${matchId}`,
         };
       }
       throw err;

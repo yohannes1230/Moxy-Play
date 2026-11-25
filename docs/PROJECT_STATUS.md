@@ -19,26 +19,26 @@
                                                                                                                                                                                          Real-Time Socket Coordination)            Replays Passed, 0 Drift)              MultiGameCoordinator, Quality Gates)
 ```
 
-| Metric / Attribute             | Value                                                                                                           |
-| ------------------------------ | --------------------------------------------------------------------------------------------------------------- |
-| **Product Name**               | Moxy Play                                                                                                       |
-| **Telegram Bot**               | `@MOXYPLAYBot`                                                                                                  |
-| **Telegram Bot Link**          | [https://t.me/MOXYPLAYBot](https://t.me/MOXYPLAYBot)                                                            |
-| **Official Repository**        | [https://github.com/yohannes1230/Moxy-Play](https://github.com/yohannes1230/Moxy-Play)                          |
-| **Controlling Specification**  | **v1.4** (`MOXY_PLAY_ANTIGRAVITY_SPEC.md`)                                                                      |
-| **Working Branch**             | `feature/stage-7-game-ui-frontend`                                                                              |
-| **Clean Install Status**       | `pnpm install --frozen-lockfile` passed (Lockfile unchanged)                                                    |
-| **Lint Status**                | `pnpm lint` passed with **0 errors / 0 warnings**                                                               |
-| **Format Status**              | `pnpm format` passed (**100% compliance** with Prettier style)                                                  |
-| **Typecheck Status**           | **10/10 workspace projects** passing strict `tsc --noEmit` (100%)                                               |
-| **Automated Tests**            | **336 passed \| 0 skipped \| 0 failed across 44 test suites** (100% test pass rate against live PG16 & Redis 7) |
-| **Headless Simulation Pass**   | **750/750 automated matches simulated; 100% deterministic replay pass rate; 0 state drift**                     |
-| **Live Database Verification** | Canonical games seeded, 9/9 schema constraints & 8/8 multi-game recovery tests verified on PostgreSQL 16        |
-| **Live Redis Verification**    | 10/10 service checks verified on Redis 7 (FIFO queues, atomic pop, multi-socket presence, grace period)         |
-| **Monorepo Build**             | 10/10 workspace projects and applications successfully compiled (including Vite production web build)           |
-| **Secret Scanning Status**     | **ZERO secrets** detected across full working tree and Git commit history (191 files scanned)                   |
-| **Real-Money Gaming Status**   | **HARD-DISABLED** (`MVP_MONETIZATION_ENABLED = false`)                                                          |
-| **Repository Gitignore**       | Hardened and verified; `.env` strictly ignored; zero remote pushes                                              |
+| Metric / Attribute             | Value                                                                                                                    |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------ |
+| **Product Name**               | Moxy Play                                                                                                                |
+| **Telegram Bot**               | `@MOXYPLAYBot`                                                                                                           |
+| **Telegram Bot Link**          | [https://t.me/MOXYPLAYBot](https://t.me/MOXYPLAYBot)                                                                     |
+| **Official Repository**        | [https://github.com/yohannes1230/Moxy-Play](https://github.com/yohannes1230/Moxy-Play)                                   |
+| **Controlling Specification**  | **v1.4** (`MOXY_PLAY_ANTIGRAVITY_SPEC.md`)                                                                               |
+| **Working Branch**             | `feature/stage-7-game-ui-frontend`                                                                                       |
+| **Clean Install Status**       | `pnpm install --frozen-lockfile` passed (Lockfile unchanged)                                                             |
+| **Lint Status**                | `pnpm lint` passed with **0 errors / 0 warnings**                                                                        |
+| **Format Status**              | `pnpm format` passed (**100% compliance** with Prettier style)                                                           |
+| **Typecheck Status**           | **10/10 workspace projects** passing strict `tsc --noEmit` (100%)                                                        |
+| **Automated Tests**            | **346 passed \| 0 skipped \| 0 failed across 46 test suites** (100% test pass rate against live PG 16.15 & Redis 7.4.12) |
+| **Headless Simulation Pass**   | **750/750 automated matches simulated; 100% deterministic replay pass rate; 0 state drift**                              |
+| **Live Database Verification** | Canonical games seeded, 9/9 schema constraints & 8/8 multi-game recovery tests verified on PostgreSQL 16                 |
+| **Live Redis Verification**    | 10/10 service checks verified on Redis 7 (FIFO queues, atomic pop, multi-socket presence, grace period)                  |
+| **Monorepo Build**             | 10/10 workspace projects and applications successfully compiled (including Vite production web build)                    |
+| **Secret Scanning Status**     | **ZERO secrets** detected across full working tree and Git commit history (191 files scanned)                            |
+| **Real-Money Gaming Status**   | **HARD-DISABLED** (`MVP_MONETIZATION_ENABLED = false`)                                                                   |
+| **Repository Gitignore**       | Hardened and verified; `.env` strictly ignored; zero remote pushes                                                       |
 
 ---
 
@@ -203,6 +203,13 @@ Following the independent review of `MoxyPlay_Review(8).zip`, a targeted persist
    - Proves outsider sockets receive `UNAUTHORIZED_PARTICIPANT` on resync.
    - Proves private player projections are routed exclusively to `user:${userId}` channels and not broadcast to room channels.
    - 4/4 network tests passing.
+
+5. **Stage 7 Atomic Persistence Finalization (`ADR-031`, `ADR-032`):**
+   - Implemented `createMatchWithInitialSnapshot(input, initialState)` executing match insertion and initial snapshot insertion inside a single PostgreSQL transaction with full rollback on failure.
+   - Refactored `PostgresMatchRepository.recordEvent()` to execute event insertion and conditional `matches.state_version` advancement (`WHERE id = matchId AND state_version = expectedVersion`) inside one PostgreSQL transaction, rolling back the event on stale/concurrent conflicts.
+   - Enforced canonical `gameSlug` ↔ `gameId` identity consistency (`resolveCanonicalGame()`) and eliminated XO fallback for unknown slugs in `matchmaking:ready_confirm`.
+   - Strengthened `postgresRecovery.integration.test.ts` so each of the 6 games uses its own dedicated canonical room (`match.game_id = room.game_id = canonicalGame.id`).
+   - Verified with `postgresAtomicPersistence.integration.test.ts` (6/6 passed live on PostgreSQL 16.15) and `canonicalIdentity.test.ts` (4/4 passed).
 
 ---
 

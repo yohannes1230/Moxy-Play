@@ -5,7 +5,12 @@ import {
   type XOPublicState,
   type ActionEnvelope,
 } from '@moxy-play/game-engine';
-import { type PlayerRef, type IMatchRepository, InMemoryMatchRepository } from '@moxy-play/shared';
+import {
+  type PlayerRef,
+  type IMatchRepository,
+  InMemoryMatchRepository,
+  KNOWN_GAMES,
+} from '@moxy-play/shared';
 
 export class XOMatchCoordinator {
   private readonly matches = new Map<string, XOState>();
@@ -38,6 +43,11 @@ export class XOMatchCoordinator {
         'INVALID_GAME_ID: Valid non-zero canonical gameId is required for durable match persistence'
       );
     }
+    if (gameId !== KNOWN_GAMES.xo.id) {
+      throw new Error(
+        `GAME_IDENTITY_MISMATCH: XOMatchCoordinator requires canonical XO gameId '${KNOWN_GAMES.xo.id}', but received '${gameId}'`
+      );
+    }
 
     const state = xoEngine.createInitialState(
       players,
@@ -49,17 +59,18 @@ export class XOMatchCoordinator {
       }
     );
 
-    // Persist match durably in database repository (propagating errors if failed)
-    await this.matchRepo.createMatch({
-      id: matchId,
-      roomId,
-      gameId,
-      rulesetVersion: 'v1',
-      stateVersion: 0,
-      activeDeadlineAt: new Date(state.deadlineAtMs),
-    });
-
-    await this.matchRepo.saveSnapshot(matchId, 0, state);
+    // Atomically persist match record and initial snapshot in one transaction
+    await this.matchRepo.createMatchWithInitialSnapshot(
+      {
+        id: matchId,
+        roomId,
+        gameId,
+        rulesetVersion: 'v1',
+        stateVersion: 0,
+        activeDeadlineAt: new Date(state.deadlineAtMs),
+      },
+      state
+    );
 
     this.matches.set(matchId, state);
 
@@ -171,11 +182,12 @@ export class XOMatchCoordinator {
     const sequenceNumber = state.stateVersion + 1;
     const serverTimestampMs = Date.now();
 
-    // Persist event durably; enforces sequence uniqueness and action idempotency
+    // Persist event durably; enforces sequence uniqueness, action idempotency, and atomic version advancement
     try {
       await this.matchRepo.recordEvent({
         matchId,
         sequenceNumber,
+        expectedVersion,
         actionId,
         actorType: 'PLAYER',
         actorUserId,
@@ -183,12 +195,32 @@ export class XOMatchCoordinator {
         payloadJson: action,
       });
     } catch (err: unknown) {
-      const dbErr = err as { code?: string; message?: string };
+      const dbErr = err as {
+        code?: string;
+        constraint_name?: string;
+        constraint?: string;
+        message?: string;
+      };
       if (dbErr.code === '23505') {
+        const constraint = dbErr.constraint_name || dbErr.constraint || '';
+        if (constraint.includes('uq_match_sequence')) {
+          return {
+            success: false,
+            errorCode: 'STALE_STATE',
+            errorMessage: `Concurrent or duplicate sequence ${sequenceNumber} for match ${matchId}`,
+          };
+        }
         return {
           success: false,
           errorCode: 'DUPLICATE_ACTION',
           errorMessage: `Action ${actionId} was already processed for match ${matchId}`,
+        };
+      }
+      if (dbErr.code === 'STALE_VERSION') {
+        return {
+          success: false,
+          errorCode: 'STALE_STATE',
+          errorMessage: dbErr.message || `Stale state version for match ${matchId}`,
         };
       }
       throw err;

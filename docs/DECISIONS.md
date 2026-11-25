@@ -315,6 +315,36 @@
 
 ---
 
+### ADR-031: Atomic Initial Match & Snapshot Creation (`createMatchWithInitialSnapshot`)
+
+- **Status:** ACCEPTED & IMPLEMENTED
+- **Date:** 2026-11-25
+- **Context:** Independent review of `MoxyPlay_Review(9).zip` noted that awaiting `createMatch()` and `saveSnapshot()` as separate queries could leave a partial `matches` row without an initial `match_snapshots` row if the second write failed.
+- **Decision:**
+  1. Added `createMatchWithInitialSnapshot(input, initialState)` to `IMatchRepository`, `PostgresMatchRepository`, and `InMemoryMatchRepository`.
+  2. `PostgresMatchRepository.createMatchWithInitialSnapshot()` wraps both the `matches` insert and the `match_snapshots` (`stateVersion: 0`) insert in a single `this.db.transaction(...)` block, verifying both `.returning()` results before committing.
+  3. Any failure in either write rolls back the entire PostgreSQL transaction.
+  4. `MultiGameMatchCoordinator.startMatch()` and `XOMatchCoordinator.startMatch()` exclusively call `createMatchWithInitialSnapshot()` before registering the match in memory or allowing `matchmaking:match_ready` emission.
+- **Rationale:** Guarantees all-or-nothing relational durability on match initialization and enables safe retries after transient failures.
+- **Specification Reference:** Spec v1.4 §10.6A, §11.1
+
+---
+
+### ADR-032: Atomic Event Persistence, Conditional Version Advancement & Canonical Identity Consistency
+
+- **Status:** ACCEPTED & IMPLEMENTED
+- **Date:** 2026-11-25
+- **Context:** `PostgresMatchRepository.recordEvent()` previously executed the `game_events` insert and the `matches.state_version` update as two separate statements, risking split-brain state on partial failure or concurrent stale actions. Additionally, matchmaking ready-check had a fallback-to-XO behavior for unknown game slugs.
+- **Decision:**
+  1. Refactored `PostgresMatchRepository.recordEvent()` to execute inside a single `this.db.transaction(...)` block: insert into `game_events`, perform a conditional update on `matches` (`WHERE id = matchId AND state_version = expectedVersion`), and require `updated.length === 1`, throwing `STALE_VERSION` (rolling back the event insert) otherwise.
+  2. Preserved unique constraints `uq_match_sequence` and `uq_match_action` with clear error mapping (`DUPLICATE_ACTION` vs `STALE_STATE`).
+  3. Added `resolveCanonicalGame(gameSlug)` in `@moxy-play/shared` and enforced canonical `gameSlug` ↔ `gameId` consistency in `MultiGameMatchCoordinator.startMatch()` and `XOMatchCoordinator.startMatch()`.
+  4. Removed the fallback-to-XO behavior in `apps/api/src/socket/index.ts` so unsupported game slugs fail closed with `UNSUPPORTED_GAME` / `INITIALIZATION_FAILED`.
+- **Rationale:** Enforces the invariant that an action is either durably accepted in full (event + version advancement) or not recorded at all, serializes concurrent writers at the database boundary, and prevents cross-game identity corruption.
+- **Specification Reference:** Spec v1.4 §10.1, §10.2, §10.6A, §11.1
+
+---
+
 ## 2. Proposed Architectural Enhancements (Pending Staged Approval)
 
 _The following items are proposals for future phases. They are NOT active requirements for the MVP launch._

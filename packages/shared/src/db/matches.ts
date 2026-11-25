@@ -1,4 +1,4 @@
-import { eq, asc, desc } from 'drizzle-orm';
+import { eq, and, asc, desc } from 'drizzle-orm';
 import postgres from 'postgres';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
@@ -87,8 +87,16 @@ export const KNOWN_GAMES = {
   connect4: CANONICAL_GAMES_LIST[3]!,
   c4: CANONICAL_GAMES_LIST[3]!,
   rps: CANONICAL_GAMES_LIST[4]!,
+  'rock-paper-scissors': CANONICAL_GAMES_LIST[4]!,
   trivia: CANONICAL_GAMES_LIST[5]!,
+  'quick-trivia': CANONICAL_GAMES_LIST[5]!,
 } as const;
+
+export function resolveCanonicalGame(gameSlug: string): CanonicalGameDefinition | null {
+  if (!gameSlug || typeof gameSlug !== 'string') return null;
+  const normalized = gameSlug.trim().toLowerCase();
+  return (KNOWN_GAMES as Record<string, CanonicalGameDefinition | undefined>)[normalized] ?? null;
+}
 
 export async function ensureCanonicalGames(
   clientOrUrl: ReturnType<typeof postgres> | string
@@ -166,6 +174,7 @@ export interface RecordEventInput {
   id?: string;
   matchId: string;
   sequenceNumber: number;
+  expectedVersion?: number;
   actionId: string;
   actorType: ActorType;
   actorUserId?: string | null;
@@ -175,6 +184,10 @@ export interface RecordEventInput {
 
 export interface IMatchRepository {
   createMatch(input: CreateMatchInput): Promise<MatchRecord>;
+  createMatchWithInitialSnapshot(
+    input: CreateMatchInput,
+    initialState: unknown
+  ): Promise<MatchRecord>;
   getMatch(id: string): Promise<MatchRecord | null>;
   recordEvent(input: RecordEventInput): Promise<GameEventRecord>;
   getEvents(matchId: string): Promise<GameEventRecord[]>;
@@ -238,6 +251,54 @@ export class PostgresMatchRepository implements IMatchRepository {
     return row as MatchRecord;
   }
 
+  public async createMatchWithInitialSnapshot(
+    input: CreateMatchInput,
+    initialState: unknown
+  ): Promise<MatchRecord> {
+    if (initialState === undefined || initialState === null) {
+      throw new Error(
+        'INVALID_INITIAL_STATE: Initial snapshot state must not be null or undefined'
+      );
+    }
+
+    const stateVersion = input.stateVersion ?? 0;
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    return await this.db.transaction(async (tx: any) => {
+      const [matchRow] = await tx
+        .insert(schema.matches)
+        .values({
+          id: input.id,
+          roomId: input.roomId,
+          gameId: input.gameId,
+          rulesetVersion: input.rulesetVersion,
+          stateVersion,
+          activeDeadlineAt: input.activeDeadlineAt ?? null,
+          status: 'IN_PROGRESS',
+        })
+        .returning();
+
+      if (!matchRow) {
+        throw new Error('MATCH_CREATION_FAILED: Failed to insert match record');
+      }
+
+      const [snapRow] = await tx
+        .insert(schema.matchSnapshots)
+        .values({
+          matchId: matchRow.id,
+          stateVersion,
+          stateJson: initialState,
+        })
+        .returning();
+
+      if (!snapRow) {
+        throw new Error('SNAPSHOT_CREATION_FAILED: Failed to insert initial match snapshot');
+      }
+
+      return matchRow as MatchRecord;
+    });
+  }
+
   public async getMatch(id: string): Promise<MatchRecord | null> {
     const [row] = await this.db
       .select()
@@ -249,29 +310,51 @@ export class PostgresMatchRepository implements IMatchRepository {
   }
 
   public async recordEvent(input: RecordEventInput): Promise<GameEventRecord> {
-    const [row] = await this.db
-      .insert(schema.gameEvents)
-      .values({
-        id: input.id,
-        matchId: input.matchId,
-        sequenceNumber: input.sequenceNumber,
-        actionId: input.actionId,
-        actorType: input.actorType,
-        actorUserId: input.actorType === 'PLAYER' ? input.actorUserId || null : null,
-        eventType: input.eventType,
-        payloadJson: input.payloadJson,
-      })
-      .returning();
+    const expectedVersion = input.expectedVersion ?? input.sequenceNumber - 1;
 
-    // Also update match state_version atomically
-    await this.db
-      .update(schema.matches)
-      .set({
-        stateVersion: input.sequenceNumber,
-      })
-      .where(eq(schema.matches.id, input.matchId));
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    return await this.db.transaction(async (tx: any) => {
+      const [row] = await tx
+        .insert(schema.gameEvents)
+        .values({
+          id: input.id,
+          matchId: input.matchId,
+          sequenceNumber: input.sequenceNumber,
+          actionId: input.actionId,
+          actorType: input.actorType,
+          actorUserId: input.actorType === 'PLAYER' ? input.actorUserId || null : null,
+          eventType: input.eventType,
+          payloadJson: input.payloadJson,
+        })
+        .returning();
 
-    return row as GameEventRecord;
+      if (!row) {
+        throw new Error('EVENT_INSERT_FAILED: Failed to insert game event');
+      }
+
+      const updated = await tx
+        .update(schema.matches)
+        .set({
+          stateVersion: input.sequenceNumber,
+        })
+        .where(
+          and(
+            eq(schema.matches.id, input.matchId),
+            eq(schema.matches.stateVersion, expectedVersion)
+          )
+        )
+        .returning({ id: schema.matches.id, stateVersion: schema.matches.stateVersion });
+
+      if (!Array.isArray(updated) || updated.length !== 1) {
+        const err = new Error(
+          `STALE_VERSION: Match ${input.matchId} is not at expected state_version ${expectedVersion}`
+        );
+        (err as unknown as { code: string }).code = 'STALE_VERSION';
+        throw err;
+      }
+
+      return row as GameEventRecord;
+    });
   }
 
   public async getEvents(matchId: string): Promise<GameEventRecord[]> {
@@ -360,6 +443,49 @@ export class InMemoryMatchRepository implements IMatchRepository {
     return record;
   }
 
+  public async createMatchWithInitialSnapshot(
+    input: CreateMatchInput,
+    initialState: unknown
+  ): Promise<MatchRecord> {
+    if (initialState === undefined || initialState === null) {
+      throw new Error(
+        'INVALID_INITIAL_STATE: Initial snapshot state must not be null or undefined'
+      );
+    }
+    const id = input.id || `match-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    if (this.matches.has(id)) {
+      const err = new Error(`Duplicate match id ${id}`);
+      (err as unknown as { code: string }).code = '23505';
+      throw err;
+    }
+
+    const stateVersion = input.stateVersion ?? 0;
+    const record: MatchRecord = {
+      id,
+      roomId: input.roomId,
+      gameId: input.gameId,
+      rulesetVersion: input.rulesetVersion,
+      stateVersion,
+      activeDeadlineAt: input.activeDeadlineAt ?? null,
+      status: 'IN_PROGRESS',
+      result: null,
+      startedAt: new Date(),
+      endedAt: null,
+    };
+    const snapshot: MatchSnapshotRecord = {
+      id: `snap-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      matchId: id,
+      stateVersion,
+      stateJson: initialState,
+      createdAt: new Date(),
+    };
+
+    this.matches.set(id, record);
+    this.events.set(id, []);
+    this.snapshots.set(id, [snapshot]);
+    return record;
+  }
+
   public async getMatch(id: string): Promise<MatchRecord | null> {
     return this.matches.get(id) || null;
   }
@@ -370,6 +496,7 @@ export class InMemoryMatchRepository implements IMatchRepository {
       throw new Error(`Match ${input.matchId} not found`);
     }
 
+    const expectedVersion = input.expectedVersion ?? input.sequenceNumber - 1;
     const matchEvents = this.events.get(input.matchId) || [];
 
     // Enforce sequence uniqueness (uq_match_sequence)
@@ -378,6 +505,7 @@ export class InMemoryMatchRepository implements IMatchRepository {
         `Duplicate sequence number ${input.sequenceNumber} for match ${input.matchId}`
       );
       (err as unknown as { code: string }).code = '23505';
+      (err as unknown as { constraint_name: string }).constraint_name = 'uq_match_sequence';
       throw err;
     }
 
@@ -385,6 +513,16 @@ export class InMemoryMatchRepository implements IMatchRepository {
     if (matchEvents.some((e) => e.actionId === input.actionId)) {
       const err = new Error(`Duplicate actionId ${input.actionId} for match ${input.matchId}`);
       (err as unknown as { code: string }).code = '23505';
+      (err as unknown as { constraint_name: string }).constraint_name = 'uq_match_action';
+      throw err;
+    }
+
+    // Enforce conditional version update
+    if (match.stateVersion !== expectedVersion) {
+      const err = new Error(
+        `STALE_VERSION: Match ${input.matchId} is not at expected state_version ${expectedVersion}`
+      );
+      (err as unknown as { code: string }).code = 'STALE_VERSION';
       throw err;
     }
 

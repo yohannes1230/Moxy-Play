@@ -15,7 +15,7 @@ describe('PostgreSQL 16 Durable State Recovery Integration Tests', { timeout: 45
   let sql: ReturnType<typeof postgres> | null = null;
   let isDbAvailable = false;
   let matchRepo: PostgresMatchRepository;
-  let testRoomId = '03333333-2222-4333-8333-333333333333';
+  const roomIdsByGame: Record<string, string> = {};
 
   const testUserId1 = '01111111-2222-4111-8111-111111111111';
   const testUserId2 = '02222222-2222-4222-8222-222222222222';
@@ -58,13 +58,16 @@ describe('PostgreSQL 16 Durable State Recovery Integration Tests', { timeout: 45
       `;
 
       const roomRepo = new PostgresRoomRepository(sql);
-      const roomRes = await roomRepo.createRoom({
-        gameId: KNOWN_GAMES.xo.id,
-        hostUserId: testUserId1,
-        visibility: 'PUBLIC',
-        maxPlayers: 2,
-      });
-      testRoomId = roomRes.room.id;
+      const gameSlugs = ['xo', 'ludo', 'chess', 'connect-four', 'rps', 'trivia'] as const;
+      for (const slug of gameSlugs) {
+        const roomRes = await roomRepo.createRoom({
+          gameId: KNOWN_GAMES[slug].id,
+          hostUserId: testUserId1,
+          visibility: 'PUBLIC',
+          maxPlayers: 2,
+        });
+        roomIdsByGame[slug] = roomRes.room.id;
+      }
     } catch (err) {
       isDbAvailable = false;
       console.warn('Skipping PostgreSQL 16 recovery integration tests: PostgreSQL 16 error:', err);
@@ -85,8 +88,10 @@ describe('PostgreSQL 16 Durable State Recovery Integration Tests', { timeout: 45
         await sql`DELETE FROM match_snapshots WHERE match_id = ${mId}`;
         await sql`DELETE FROM matches WHERE id = ${mId}`;
       }
-      await sql`DELETE FROM room_players WHERE room_id = ${testRoomId}`;
-      await sql`DELETE FROM rooms WHERE id = ${testRoomId}`;
+      for (const rId of Object.values(roomIdsByGame)) {
+        await sql`DELETE FROM room_players WHERE room_id = ${rId}`;
+        await sql`DELETE FROM rooms WHERE id = ${rId}`;
+      }
       await sql`DELETE FROM users WHERE id IN (${testUserId1}, ${testUserId2})`;
       await sql.end();
     } catch {
@@ -103,11 +108,20 @@ describe('PostgreSQL 16 Durable State Recovery Integration Tests', { timeout: 45
     await coordinator1.startMatch({
       matchId,
       gameSlug: 'xo',
-      roomId: testRoomId,
+      roomId: roomIdsByGame['xo']!,
       gameId: KNOWN_GAMES.xo.id,
       players,
       startingPlayerSeat: 0,
     });
+
+    // Verify match -> room -> canonical game ID linkage in PG16
+    const [xoLink] = await sql!`
+      SELECT m.game_id AS match_game_id, r.game_id AS room_game_id
+      FROM matches m JOIN rooms r ON m.room_id = r.id
+      WHERE m.id = ${matchId}
+    `;
+    expect(xoLink?.match_game_id).toBe(KNOWN_GAMES.xo.id);
+    expect(xoLink?.room_game_id).toBe(KNOWN_GAMES.xo.id);
 
     const act1 = await coordinator1.handleAction({
       matchId,
@@ -161,11 +175,19 @@ describe('PostgreSQL 16 Durable State Recovery Integration Tests', { timeout: 45
       matchId,
       gameSlug: 'ludo',
       rulesetVersion: 'quick-2p-v1',
-      roomId: testRoomId,
+      roomId: roomIdsByGame['ludo']!,
       gameId: KNOWN_GAMES.ludo.id,
       players,
       startingPlayerSeat: 0,
     });
+
+    const [ludoLink] = await sql!`
+      SELECT m.game_id AS match_game_id, r.game_id AS room_game_id
+      FROM matches m JOIN rooms r ON m.room_id = r.id
+      WHERE m.id = ${matchId}
+    `;
+    expect(ludoLink?.match_game_id).toBe(KNOWN_GAMES.ludo.id);
+    expect(ludoLink?.room_game_id).toBe(KNOWN_GAMES.ludo.id);
 
     // Roll dice (server generates authoritative entropy)
     const rollRes = await coordinator1.handleAction({
@@ -207,11 +229,19 @@ describe('PostgreSQL 16 Durable State Recovery Integration Tests', { timeout: 45
       matchId,
       gameSlug: 'chess',
       rulesetVersion: 'standard-fide-v1',
-      roomId: testRoomId,
+      roomId: roomIdsByGame['chess']!,
       gameId: KNOWN_GAMES.chess.id,
       players,
       startingPlayerSeat: 0,
     });
+
+    const [chessLink] = await sql!`
+      SELECT m.game_id AS match_game_id, r.game_id AS room_game_id
+      FROM matches m JOIN rooms r ON m.room_id = r.id
+      WHERE m.id = ${matchId}
+    `;
+    expect(chessLink?.match_game_id).toBe(KNOWN_GAMES.chess.id);
+    expect(chessLink?.room_game_id).toBe(KNOWN_GAMES.chess.id);
 
     const moveRes = await coordinator1.handleAction({
       matchId,
@@ -241,11 +271,19 @@ describe('PostgreSQL 16 Durable State Recovery Integration Tests', { timeout: 45
       matchId,
       gameSlug: 'connect-four',
       rulesetVersion: 'standard-7x6-v1',
-      roomId: testRoomId,
+      roomId: roomIdsByGame['connect-four']!,
       gameId: KNOWN_GAMES['connect-four'].id,
       players,
       startingPlayerSeat: 0,
     });
+
+    const [c4Link] = await sql!`
+      SELECT m.game_id AS match_game_id, r.game_id AS room_game_id
+      FROM matches m JOIN rooms r ON m.room_id = r.id
+      WHERE m.id = ${matchId}
+    `;
+    expect(c4Link?.match_game_id).toBe(KNOWN_GAMES['connect-four'].id);
+    expect(c4Link?.room_game_id).toBe(KNOWN_GAMES['connect-four'].id);
 
     const dropRes = await coordinator1.handleAction({
       matchId,
@@ -274,11 +312,19 @@ describe('PostgreSQL 16 Durable State Recovery Integration Tests', { timeout: 45
       matchId,
       gameSlug: 'rps',
       rulesetVersion: 'standard-commit-reveal-v1',
-      roomId: testRoomId,
+      roomId: roomIdsByGame['rps']!,
       gameId: KNOWN_GAMES.rps.id,
       players,
       startingPlayerSeat: 0,
     });
+
+    const [rpsLink] = await sql!`
+      SELECT m.game_id AS match_game_id, r.game_id AS room_game_id
+      FROM matches m JOIN rooms r ON m.room_id = r.id
+      WHERE m.id = ${matchId}
+    `;
+    expect(rpsLink?.match_game_id).toBe(KNOWN_GAMES.rps.id);
+    expect(rpsLink?.room_game_id).toBe(KNOWN_GAMES.rps.id);
 
     const commitRes = await coordinator1.handleAction({
       matchId,
@@ -312,11 +358,19 @@ describe('PostgreSQL 16 Durable State Recovery Integration Tests', { timeout: 45
       matchId,
       gameSlug: 'trivia',
       rulesetVersion: 'standard-5r-v1',
-      roomId: testRoomId,
+      roomId: roomIdsByGame['trivia']!,
       gameId: KNOWN_GAMES.trivia.id,
       players,
       startingPlayerSeat: 0,
     });
+
+    const [triviaLink] = await sql!`
+      SELECT m.game_id AS match_game_id, r.game_id AS room_game_id
+      FROM matches m JOIN rooms r ON m.room_id = r.id
+      WHERE m.id = ${matchId}
+    `;
+    expect(triviaLink?.match_game_id).toBe(KNOWN_GAMES.trivia.id);
+    expect(triviaLink?.room_game_id).toBe(KNOWN_GAMES.trivia.id);
 
     const answerRes = await coordinator1.handleAction({
       matchId,

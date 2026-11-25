@@ -9,7 +9,7 @@ import type {
   IRoomRepository,
   IMatchRepository,
 } from '@moxy-play/shared';
-import { KNOWN_GAMES } from '@moxy-play/shared';
+import { resolveCanonicalGame } from '@moxy-play/shared';
 import {
   joinRoomSchema,
   leaveRoomSchema,
@@ -550,15 +550,12 @@ export function setupSocketIO(
 
         // If all players confirmed, create room, start match, and emit matchmaking:match_ready
         if (confirmRes.allReady) {
-          const fallbackGame = {
-            id: '10000000-0000-0000-0000-000000000001',
-            slug: 'xo',
-            rulesVersion: 'v1',
-          };
-          const gameDef =
-            (KNOWN_GAMES as Record<string, { id: string; slug: string; rulesVersion: string }>)[
-              session.gameSlug
-            ] ?? fallbackGame;
+          const gameDef = resolveCanonicalGame(session.gameSlug);
+          if (!gameDef) {
+            throw new Error(
+              `UNSUPPORTED_GAME: Cannot initialize match for unknown game slug '${session.gameSlug}'`
+            );
+          }
           const gameId = gameDef.id;
           let rulesetVersion = 'v1';
           if (session.gameSlug === 'ludo') {
