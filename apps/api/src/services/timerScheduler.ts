@@ -4,6 +4,9 @@ import { loadEnv } from '@moxy-play/config';
 
 export const MATCH_TIMER_QUEUE_NAME = 'match-timers';
 
+export const DEFAULT_TIMER_JOB_ATTEMPTS = 5;
+export const DEFAULT_TIMER_BACKOFF_DELAY_MS = 1000;
+
 export interface MatchTimerJobPayload {
   matchId: string;
   deadlineId: string;
@@ -12,14 +15,27 @@ export interface MatchTimerJobPayload {
   policy: 'AUTO_PASS' | 'FORFEIT' | 'RESOLVE_DEFAULT' | 'END_MATCH';
 }
 
+export interface TimerSchedulerOptions {
+  attempts?: number;
+  backoffDelayMs?: number;
+}
+
 export function buildTimerJobId(matchId: string, deadlineId: string, turnVersion: number): string {
   return `timer_${matchId}_${deadlineId}_${turnVersion}`;
 }
 
 export class BullMQMatchTimerScheduler implements IMatchTimerScheduler {
   private readonly queue: Queue<MatchTimerJobPayload>;
+  private readonly attempts: number;
+  private readonly backoffDelayMs: number;
 
-  constructor(redisUrlOrQueue?: string | Queue<MatchTimerJobPayload>) {
+  constructor(
+    redisUrlOrQueue?: string | Queue<MatchTimerJobPayload>,
+    options: TimerSchedulerOptions = {}
+  ) {
+    this.attempts = options.attempts ?? DEFAULT_TIMER_JOB_ATTEMPTS;
+    this.backoffDelayMs = options.backoffDelayMs ?? DEFAULT_TIMER_BACKOFF_DELAY_MS;
+
     if (redisUrlOrQueue && typeof redisUrlOrQueue !== 'string') {
       this.queue = redisUrlOrQueue;
     } else {
@@ -30,6 +46,12 @@ export class BullMQMatchTimerScheduler implements IMatchTimerScheduler {
           host: parsed.hostname,
           port: parseInt(parsed.port || '6379', 10),
           password: parsed.password || undefined,
+        },
+        defaultJobOptions: {
+          attempts: this.attempts,
+          backoff: { type: 'exponential', delay: this.backoffDelayMs },
+          removeOnComplete: true,
+          removeOnFail: false,
         },
       });
     }
@@ -50,6 +72,8 @@ export class BullMQMatchTimerScheduler implements IMatchTimerScheduler {
       {
         delay,
         jobId,
+        attempts: this.attempts,
+        backoff: { type: 'exponential', delay: this.backoffDelayMs },
         removeOnComplete: true,
         removeOnFail: false,
       }
@@ -68,6 +92,24 @@ export class BullMQMatchTimerScheduler implements IMatchTimerScheduler {
         // Ignore if already active/completed
       });
     }
+  }
+
+  public async hasTimer(
+    matchId: string,
+    deadlineId: string,
+    turnVersion: number
+  ): Promise<boolean> {
+    const jobId = buildTimerJobId(matchId, deadlineId, turnVersion);
+    const job = await this.queue.getJob(jobId);
+    if (!job) return false;
+    const state = await job.getState();
+    return (
+      state === 'delayed' ||
+      state === 'waiting' ||
+      state === 'active' ||
+      state === 'prioritized' ||
+      state === 'waiting-children'
+    );
   }
 
   public async close(): Promise<void> {

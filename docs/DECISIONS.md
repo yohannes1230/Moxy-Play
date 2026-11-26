@@ -373,6 +373,26 @@
 
 ---
 
+### ADR-035: Recoverable Deadline Scheduling, Bounded BullMQ Retry, Reconciliation & Policy Validation
+
+- **Status:** ACCEPTED & IMPLEMENTED
+- **Date:** 2026-11-26
+- **Context:** Independent review of `MoxyPlay_Review(20261126-193757).zip` identified that `syncDeadlineTimer()` swallowed scheduling errors, BullMQ lacked an explicit retry/backoff policy, no reconciliation mechanism existed for unscheduled/exhausted deadlines, and `MatchTimeoutJobPayload.policy` needed explicit authoritative validation.
+- **Decision:**
+  1. **Recoverable Scheduling (`MultiGameMatchCoordinator`):**
+     - `startMatch()` sets `throwOnScheduleFailure: true` — if initial BullMQ scheduling fails, the match is removed from memory and throws `TIMER_SCHEDULING_FAILED`, preventing `matchmaking:match_ready` emission.
+     - `handleAction()` and non-terminal `applyTimeout()` set `throwOnScheduleFailure: false` — committed PostgreSQL actions are preserved (never retried/duplicated by clients), while `entry.deadlineScheduled = false` and `timerScheduleError` are surfaced for operational monitoring and reconciliation.
+  2. **Bounded Retry & Permanent Failure Distinction:**
+     - `BullMQMatchTimerScheduler`, `createTimerQueue()`, and `BullMQWorkerTimerScheduler` configure `attempts: 5`, `backoff: { type: 'exponential', delay: 1000 }`, `removeOnComplete: true`, `removeOnFail: false`.
+     - Invalid Zod payloads, unsupported canonical game IDs (`UNSUPPORTED_GAME` / `GAME_IDENTITY_MISMATCH`), and `POLICY_MISMATCH` throw `UnrecoverableError` (no retries). Stale/superseded timeouts (`TIMEOUT_SUPERSEDED`) acknowledge cleanly. Transient PostgreSQL/Redis errors rethrow for exponential retry; exhausted jobs remain diagnosable in BullMQ's failed set.
+  3. **Deadline Reconciliation (`reconcileMissingDeadlines`):**
+     - Reads `IN_PROGRESS` matches via `IMatchRepository.listActiveMatches()`, reconstructs exact authoritative state from PostgreSQL (`match_snapshots` + `game_events`, which retain `deadlineAtMs` without needing a schema change), checks `IMatchTimerScheduler.hasTimer()`, and schedules missing jobs without duplicating existing ones or touching completed/unsupported matches. Executed on worker startup and available on demand.
+  4. **Authoritative Policy Validation:**
+     - `MatchTimeoutJobPayload.policy` (`AUTO_PASS`, `FORFEIT`, `RESOLVE_DEFAULT`, `END_MATCH`) is validated against `engine.getNextDeadline(currentState).policy` in `applyTimeout()` before reducing; contradicting policies are rejected with `POLICY_MISMATCH` (`PermanentTimeoutError`).
+- **Specification Reference:** Spec v1.4 §10.2, §10.4, §11.1
+
+---
+
 ## 2. Proposed Architectural Enhancements (Pending Staged Approval)
 
 _The following items are proposals for future phases. They are NOT active requirements for the MVP launch._

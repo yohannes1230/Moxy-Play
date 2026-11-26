@@ -1,1 +1,7 @@
-export { MultiGameMatchCoordinator, type ActiveMatchEntry } from '@moxy-play/game-engine';
+export {
+  MultiGameMatchCoordinator,
+  PermanentTimeoutError,
+  reconcileMissingDeadlines,
+  type ActiveMatchEntry,
+  type DeadlineReconciliationResult,
+} from '@moxy-play/game-engine';

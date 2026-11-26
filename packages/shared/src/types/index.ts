@@ -91,6 +91,7 @@ export interface MatchTimerScheduleInput {
 export interface IMatchTimerScheduler {
   scheduleTimer(input: MatchTimerScheduleInput): Promise<void>;
   cancelTimer(matchId: string, deadlineId: string, turnVersion: number): Promise<void>;
+  hasTimer?(matchId: string, deadlineId: string, turnVersion: number): Promise<boolean>;
 }
 
 export const MATCH_EVENTS_CHANNEL = 'moxy:match:events' as const;

@@ -22,20 +22,37 @@ export interface ActiveMatchEntry {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   state: any;
   lastDeadline?: { deadlineId: string; turnVersion: number };
+  deadlineScheduled: boolean;
+}
+
+export class PermanentTimeoutError extends Error {
+  public readonly errorCode: string;
+  constructor(errorCode: string, message: string) {
+    super(message);
+    this.name = 'PermanentTimeoutError';
+    this.errorCode = errorCode;
+  }
 }
 
 export class MultiGameMatchCoordinator {
   private readonly matches = new Map<string, ActiveMatchEntry>();
   private readonly matchRepo: IMatchRepository;
   private readonly timerScheduler?: IMatchTimerScheduler;
+  private readonly restoreFailureCodes = new Map<string, string>();
 
   constructor(matchRepo?: IMatchRepository, timerScheduler?: IMatchTimerScheduler) {
     this.matchRepo = matchRepo || new InMemoryMatchRepository();
     this.timerScheduler = timerScheduler;
   }
 
-  private async syncDeadlineTimer(entry: ActiveMatchEntry): Promise<void> {
-    if (!this.timerScheduler) return;
+  private async syncDeadlineTimer(
+    entry: ActiveMatchEntry,
+    options: { throwOnScheduleFailure?: boolean } = {}
+  ): Promise<{ scheduled: boolean; error?: string }> {
+    if (!this.timerScheduler) {
+      entry.deadlineScheduled = false;
+      return { scheduled: false };
+    }
 
     if (entry.lastDeadline) {
       try {
@@ -72,14 +89,80 @@ export class MultiGameMatchCoordinator {
             deadlineId: nextDeadline.deadlineId,
             turnVersion: entry.state.stateVersion,
           };
+          entry.deadlineScheduled = true;
+          return { scheduled: true };
         } catch (err) {
+          const errorMsg = err instanceof Error ? err.message : String(err);
+          entry.deadlineScheduled = false;
           console.error(
-            `[MatchCoordinator] Failed to schedule timer for match ${entry.matchId}:`,
-            err instanceof Error ? err.message : String(err)
+            `[MatchCoordinator:TimerScheduleFailed] Failed to schedule timer for match ${entry.matchId} (version ${entry.state.stateVersion}):`,
+            errorMsg
           );
+          if (options.throwOnScheduleFailure) {
+            this.matches.delete(entry.matchId);
+            throw new Error(`TIMER_SCHEDULING_FAILED: ${errorMsg}`);
+          }
+          return { scheduled: false, error: errorMsg };
         }
       }
     }
+
+    entry.deadlineScheduled = false;
+    return { scheduled: false };
+  }
+
+  public async ensureDeadlineScheduled(matchId: string): Promise<{
+    scheduled: boolean;
+    alreadyScheduled: boolean;
+    deadlineId?: string;
+    turnVersion?: number;
+    error?: string;
+  }> {
+    let entry = this.matches.get(matchId);
+    if (!entry) {
+      entry = (await this.restoreMatch(matchId)) || undefined;
+    }
+    if (!entry || entry.state?.status !== 'IN_PROGRESS') {
+      return { scheduled: false, alreadyScheduled: false };
+    }
+    if (!this.timerScheduler) {
+      return { scheduled: false, alreadyScheduled: false, error: 'NO_TIMER_SCHEDULER' };
+    }
+    const nextDeadline =
+      typeof entry.engine.getNextDeadline === 'function'
+        ? entry.engine.getNextDeadline(entry.state)
+        : null;
+    if (!nextDeadline || nextDeadline.deadlineAtMs <= 0) {
+      return { scheduled: false, alreadyScheduled: false };
+    }
+    if (this.timerScheduler.hasTimer) {
+      const exists = await this.timerScheduler.hasTimer(
+        nextDeadline.matchId,
+        nextDeadline.deadlineId,
+        entry.state.stateVersion
+      );
+      if (exists) {
+        entry.deadlineScheduled = true;
+        entry.lastDeadline = {
+          deadlineId: nextDeadline.deadlineId,
+          turnVersion: entry.state.stateVersion,
+        };
+        return {
+          scheduled: true,
+          alreadyScheduled: true,
+          deadlineId: nextDeadline.deadlineId,
+          turnVersion: entry.state.stateVersion,
+        };
+      }
+    }
+    const res = await this.syncDeadlineTimer(entry, { throwOnScheduleFailure: false });
+    return {
+      scheduled: res.scheduled,
+      alreadyScheduled: false,
+      deadlineId: nextDeadline.deadlineId,
+      turnVersion: entry.state.stateVersion,
+      error: res.error,
+    };
   }
 
   public async startMatch(params: {
@@ -191,10 +274,11 @@ export class MultiGameMatchCoordinator {
       engine,
       players,
       state,
+      deadlineScheduled: false,
     };
     this.matches.set(matchId, entry);
 
-    await this.syncDeadlineTimer(entry);
+    await this.syncDeadlineTimer(entry, { throwOnScheduleFailure: true });
 
     return state;
   }
@@ -238,6 +322,7 @@ export class MultiGameMatchCoordinator {
 
     const matchRecord = await this.matchRepo.getMatch(matchId);
     if (!matchRecord) {
+      this.restoreFailureCodes.set(matchId, 'MATCH_NOT_FOUND');
       return null;
     }
 
@@ -245,6 +330,7 @@ export class MultiGameMatchCoordinator {
     if (!resolvedSlug) {
       const gameEntry = Object.values(KNOWN_GAMES).find((g) => g.id === matchRecord.gameId);
       if (!gameEntry) {
+        this.restoreFailureCodes.set(matchId, 'UNSUPPORTED_GAME');
         console.error(
           `[MatchCoordinator] Recovery rejected: unsupported canonical gameId '${matchRecord.gameId}' for match '${matchId}'`
         );
@@ -255,6 +341,7 @@ export class MultiGameMatchCoordinator {
 
     const canonicalGame = resolveCanonicalGame(resolvedSlug);
     if (!canonicalGame || canonicalGame.id !== matchRecord.gameId) {
+      this.restoreFailureCodes.set(matchId, 'GAME_IDENTITY_MISMATCH');
       console.error(
         `[MatchCoordinator] Recovery rejected: gameSlug '${resolvedSlug}' does not match canonical gameId '${matchRecord.gameId}' for match '${matchId}'`
       );
@@ -265,12 +352,14 @@ export class MultiGameMatchCoordinator {
     try {
       engine = getGameEngine(resolvedSlug, matchRecord.rulesetVersion);
     } catch (err) {
+      this.restoreFailureCodes.set(matchId, 'UNSUPPORTED_GAME');
       console.error(
         `[MatchCoordinator] Recovery rejected: engine resolution failed for match '${matchId}':`,
         err instanceof Error ? err.message : String(err)
       );
       return null;
     }
+    this.restoreFailureCodes.delete(matchId);
 
     const snapshot = await this.matchRepo.getLatestSnapshot(matchId);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -358,6 +447,7 @@ export class MultiGameMatchCoordinator {
       engine,
       players: resolvedPlayers,
       state,
+      deadlineScheduled: false,
     };
 
     this.matches.set(matchId, entry);
@@ -377,6 +467,8 @@ export class MultiGameMatchCoordinator {
     state?: any;
     publicState?: unknown;
     outcome?: GameOutcome | null;
+    deadlineScheduled?: boolean;
+    timerScheduleError?: string;
     errorCode?: string;
     errorMessage?: string;
   }> {
@@ -510,7 +602,7 @@ export class MultiGameMatchCoordinator {
     }
 
     entry.state = nextState;
-    await this.syncDeadlineTimer(entry);
+    const timerSync = await this.syncDeadlineTimer(entry, { throwOnScheduleFailure: false });
 
     const publicState = this.getPublicState(matchId, actorUserId);
 
@@ -519,6 +611,8 @@ export class MultiGameMatchCoordinator {
       state: nextState,
       publicState,
       outcome,
+      deadlineScheduled: timerSync.scheduled,
+      ...(timerSync.error ? { timerScheduleError: timerSync.error } : {}),
     };
   }
 
@@ -527,24 +621,31 @@ export class MultiGameMatchCoordinator {
     deadlineId: string;
     turnVersion: number;
     timedOutUserId?: string;
+    expectedPolicy?: 'AUTO_PASS' | 'FORFEIT' | 'RESOLVE_DEFAULT' | 'END_MATCH';
   }): Promise<{
     success: boolean;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     state?: any;
     outcome?: GameOutcome | null;
+    permanent?: boolean;
+    deadlineScheduled?: boolean;
     errorCode?: string;
     errorMessage?: string;
   }> {
-    const { matchId, deadlineId, turnVersion, timedOutUserId } = params;
+    const { matchId, deadlineId, turnVersion, timedOutUserId, expectedPolicy } = params;
     let entry = this.matches.get(matchId);
     if (!entry) {
       entry = (await this.restoreMatch(matchId)) || undefined;
     }
     if (!entry) {
+      const failureCode = this.restoreFailureCodes.get(matchId) || 'MATCH_NOT_FOUND';
+      const permanent =
+        failureCode === 'UNSUPPORTED_GAME' || failureCode === 'GAME_IDENTITY_MISMATCH';
       return {
         success: false,
-        errorCode: 'MATCH_NOT_FOUND',
-        errorMessage: `Match ${matchId} not found`,
+        permanent,
+        errorCode: failureCode,
+        errorMessage: `Match ${matchId} could not be resolved (${failureCode})`,
       };
     }
 
@@ -558,6 +659,19 @@ export class MultiGameMatchCoordinator {
         errorCode: 'TIMEOUT_SUPERSEDED',
         errorMessage: `Match version ${currentState.stateVersion} does not match timeout version ${turnVersion}`,
       };
+    }
+
+    // Authoritative policy validation: reject jobs whose policy contradicts the engine's deadline spec
+    if (expectedPolicy && typeof engine.getNextDeadline === 'function') {
+      const currentDeadline = engine.getNextDeadline(currentState);
+      if (currentDeadline && currentDeadline.policy !== expectedPolicy) {
+        return {
+          success: false,
+          permanent: true,
+          errorCode: 'POLICY_MISMATCH',
+          errorMessage: `Timeout job policy '${expectedPolicy}' contradicts engine deadline policy '${currentDeadline.policy}'`,
+        };
+      }
     }
 
     const sequenceNumber = currentState.stateVersion + 1;
@@ -643,18 +757,81 @@ export class MultiGameMatchCoordinator {
 
     // 4. Update in-memory state ONLY after durable persistence succeeds, then sync next/cancel timer
     entry.state = nextState;
-    await this.syncDeadlineTimer(entry);
+    const timerSync = await this.syncDeadlineTimer(entry, { throwOnScheduleFailure: false });
 
     return {
       success: true,
       state: nextState,
       outcome,
+      deadlineScheduled: timerSync.scheduled,
     };
   }
 
   public clear(): void {
     this.matches.clear();
   }
+}
+
+export interface DeadlineReconciliationResult {
+  scanned: number;
+  alreadyScheduled: number;
+  scheduled: number;
+  completedSkipped: number;
+  rejected: number;
+}
+
+/**
+ * Scans active IN_PROGRESS matches in PostgreSQL, reconstructs authoritative state
+ * from snapshots/events, checks whether the required BullMQ timer job exists, and
+ * schedules missing jobs without creating duplicates or inventing deadlines.
+ */
+export async function reconcileMissingDeadlines(params: {
+  matchRepo: IMatchRepository;
+  timerScheduler: IMatchTimerScheduler;
+  coordinator?: MultiGameMatchCoordinator;
+}): Promise<DeadlineReconciliationResult> {
+  const coordinator =
+    params.coordinator || new MultiGameMatchCoordinator(params.matchRepo, params.timerScheduler);
+  const activeMatches = await params.matchRepo.listActiveMatches();
+
+  const summary: DeadlineReconciliationResult = {
+    scanned: activeMatches.length,
+    alreadyScheduled: 0,
+    scheduled: 0,
+    completedSkipped: 0,
+    rejected: 0,
+  };
+
+  for (const record of activeMatches) {
+    try {
+      const entry = await coordinator.reloadMatchFromRepository(record.id);
+      if (!entry) {
+        summary.rejected++;
+        continue;
+      }
+      if (entry.state?.status !== 'IN_PROGRESS') {
+        summary.completedSkipped++;
+        continue;
+      }
+
+      const ensureRes = await coordinator.ensureDeadlineScheduled(record.id);
+      if (ensureRes.alreadyScheduled) {
+        summary.alreadyScheduled++;
+      } else if (ensureRes.scheduled) {
+        summary.scheduled++;
+      } else {
+        summary.rejected++;
+      }
+    } catch (err) {
+      console.error(
+        `[DeadlineReconciler] Failed to reconcile match ${record.id}:`,
+        err instanceof Error ? err.message : String(err)
+      );
+      summary.rejected++;
+    }
+  }
+
+  return summary;
 }
 
 export interface MatchTimeoutJobPayload {
@@ -674,7 +851,7 @@ export interface MatchTimeoutHandlerOptions {
 
 /**
  * Authoritative match timeout processor shared by BullMQ workers.
- * Restores match from PostgreSQL if not in memory, invokes coordinator.applyTimeout(),
+ * Restores match from PostgreSQL if not in memory, validates policy, invokes coordinator.applyTimeout(),
  * persists durable state/terminal snapshot atomically, and emits pub/sub notification.
  */
 export function createMatchTimeoutHandler(options: MatchTimeoutHandlerOptions) {
@@ -687,11 +864,18 @@ export function createMatchTimeoutHandler(options: MatchTimeoutHandlerOptions) {
       deadlineId: jobData.deadlineId,
       turnVersion: jobData.turnVersion,
       timedOutUserId: jobData.targetPlayerId,
+      expectedPolicy: jobData.policy,
     });
 
     if (!result.success) {
+      if (result.permanent) {
+        throw new PermanentTimeoutError(
+          result.errorCode || 'PERMANENT_TIMEOUT_ERROR',
+          result.errorMessage || `Permanent timeout failure for match ${jobData.matchId}`
+        );
+      }
       console.log(
-        `[TimerHandler] Timeout ignored for match=${jobData.matchId}, turnVersion=${jobData.turnVersion}: ${result.errorCode}`
+        `[TimerHandler] Timeout ignored cleanly for match=${jobData.matchId}, turnVersion=${jobData.turnVersion}: ${result.errorCode}`
       );
       return;
     }

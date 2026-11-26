@@ -9,6 +9,7 @@ import {
   createTimerQueue,
   createTimerWorker,
   createMatchTimeoutHandler,
+  reconcileMissingDeadlines,
   BullMQWorkerTimerScheduler,
 } from './queues/timers.js';
 import { createReadyCheckWorker } from './queues/readyCheck.js';
@@ -43,9 +44,15 @@ async function main() {
     console.log(`[TimerWorker] Job ${job.id} completed`);
   });
 
-  timerWorker.on('failed', (job, err) => {
-    console.error(`[TimerWorker] Job ${job?.id} failed:`, err);
-  });
+  // Startup deadline reconciliation: recover any active matches with missing timer jobs
+  if (env.DATABASE_URL) {
+    try {
+      const recon = await reconcileMissingDeadlines({ matchRepo, timerScheduler });
+      console.log('[TimerWorker:Reconciliation] Startup summary:', recon);
+    } catch (err) {
+      console.error('[TimerWorker:Reconciliation] Startup reconciliation error:', err);
+    }
+  }
 
   const readyCheckWorker = createReadyCheckWorker(env.REDIS_URL, async (data, cancelled) => {
     console.log(

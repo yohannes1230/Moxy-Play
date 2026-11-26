@@ -195,6 +195,7 @@ export interface IMatchRepository {
     initialState: unknown
   ): Promise<MatchRecord>;
   getMatch(id: string): Promise<MatchRecord | null>;
+  listActiveMatches(limit?: number): Promise<MatchRecord[]>;
   recordEvent(input: RecordEventInput): Promise<GameEventRecord>;
   recordTerminalEvent(
     input: RecordEventInput,
@@ -317,6 +318,17 @@ export class PostgresMatchRepository implements IMatchRepository {
       .limit(1);
 
     return (row as MatchRecord) || null;
+  }
+
+  public async listActiveMatches(limit = 500): Promise<MatchRecord[]> {
+    const rows = await this.db
+      .select()
+      .from(schema.matches)
+      .where(eq(schema.matches.status, 'IN_PROGRESS'))
+      .orderBy(asc(schema.matches.startedAt))
+      .limit(limit);
+
+    return rows as MatchRecord[];
   }
 
   public async recordEvent(input: RecordEventInput): Promise<GameEventRecord> {
@@ -572,6 +584,12 @@ export class InMemoryMatchRepository implements IMatchRepository {
 
   public async getMatch(id: string): Promise<MatchRecord | null> {
     return this.matches.get(id) || null;
+  }
+
+  public async listActiveMatches(limit = 500): Promise<MatchRecord[]> {
+    return Array.from(this.matches.values())
+      .filter((m) => m.status === 'IN_PROGRESS')
+      .slice(0, limit);
   }
 
   public async recordEvent(input: RecordEventInput): Promise<GameEventRecord> {

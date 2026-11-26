@@ -258,30 +258,31 @@ To ensure fair play across multiplayer sessions:
 Verified against live PostgreSQL **16.15** on port 5433 and live Redis **7.4.12** on port 6379:
 
 ```
-Test Files  47 passed (47)
-     Tests  355 passed | 0 skipped | 0 failed (355)
-  Duration  33.51s
+Test Files  48 passed (48)
+     Tests  357 passed | 0 skipped | 0 failed (357)
+  Duration  47.93s
 ```
 
 ### 10.2 Targeted Remediation Suites Passing 100%:
 
-| Test Suite                 | Location                                                            | Tests |   Status   | Scope Verified                                                                                                  |
-| :------------------------- | :------------------------------------------------------------------ | :---: | :--------: | :-------------------------------------------------------------------------------------------------------------- |
-| **BullMQ E2E Timeout**     | `apps/api/src/socket/bullmqTimeout.integration.test.ts`             |  2/2  | **PASSED** | Live BullMQ → Worker → `restoreMatch` PG 16.15 → `recordTerminalEvent` → Redis pub/sub → Socket.IO broadcast.   |
-| **PG16 Atomic Tx Suite**   | `apps/api/src/socket/postgresAtomicPersistence.integration.test.ts` | 10/10 | **PASSED** | Live PG 16.15 atomic init, event & terminal-state tx rollback, `applyTimeout` envelope/replay, & concurrency.   |
-| **Canonical Identity**     | `apps/api/src/socket/canonicalIdentity.test.ts`                     |  7/7  | **PASSED** | Canonical `gameSlug` ↔ `gameId`, zero XO fallback in ready-check & `restoreMatch`, & failed room cleanup.       |
-| **Canonical Games PG16**   | `packages/shared/src/db/canonicalGames.integration.test.ts`         |  6/6  | **PASSED** | Live PG 16.15 canonical games seeding, idempotency, FK integrity for rooms/matches, and unknown game rejection. |
-| **PostgreSQL 16 Recovery** | `apps/api/src/socket/postgresRecovery.integration.test.ts`          |  8/8  | **PASSED** | Live PG 16.15 recovery across all 6 games with dedicated canonical rooms (`match.game_id = room.game_id`).      |
-| **Player Socket Delivery** | `apps/api/src/socket/playerSocketDelivery.test.ts`                  |  4/4  | **PASSED** | Real network Socket.IO test: 2 players + 1 outsider, RPS choice masking, Trivia answer masking, room safety.    |
-| **Match Lifecycle**        | `apps/api/src/socket/matchLifecycle.test.ts`                        |  6/6  | **PASSED** | `matchmaking:match_ready` emission, real database room linkage, canonical game UUIDs, and fake ID elimination.  |
-| **Durable Recovery**       | `apps/api/src/socket/durableRecovery.test.ts`                       |  3/3  | **PASSED** | Deterministic event replay with preserved server entropy and timestamps across XO, Connect Four, and Chess.     |
-| **Resync Authorization**   | `apps/api/src/socket/resyncAuth.test.ts`                            |  6/6  | **PASSED** | Schema validation, participant membership verification, and private state masking for RPS and Trivia.           |
-| **Interactive UI**         | `packages/game-ui/src/interactiveUi.test.ts`                        | 11/11 | **PASSED** | Full 15x15 Ludo board rendering, safe squares, token click handlers, Web Crypto nonces, and RPS storage.        |
-| **Game UI Baseline**       | `packages/game-ui/src/gameUi.test.ts`                               | 10/10 | **PASSED** | All 6 game views static rendering, turn clocks, and callback dispatch.                                          |
-| **Live PG16 Constraints**  | `packages/shared/src/db/schema.integration.test.ts`                 |  9/9  | **PASSED** | PostgreSQL 16 referral tokens, account bootstrap, room atomic locking, and triggers.                            |
-| **Live Redis 7 Services**  | `apps/api/src/services/redisServices.integration.test.ts`           | 10/10 | **PASSED** | Redis 7 matchmaking FIFO queues, pop atomicity, multi-socket presence, and disconnect grace period.             |
-| **Engine Security**        | `packages/game-engine/src/security.test.ts`                         |  5/5  | **PASSED** | Server-authoritative information protection and move validation.                                                |
-| **Socket Gateway**         | `apps/api/src/socket/index.test.ts`                                 | 21/21 | **PASSED** | Socket.IO authentication, JWT expiration, and channel routing.                                                  |
+| Test Suite                 | Location                                                            | Tests |   Status   | Scope Verified                                                                                                   |
+| :------------------------- | :------------------------------------------------------------------ | :---: | :--------: | :--------------------------------------------------------------------------------------------------------------- |
+| **BullMQ Reliability**     | `apps/api/src/socket/bullmqReliability.integration.test.ts`         |  2/2  | **PASSED** | Live PG 16.15 & Redis 7.4.12 scheduling failure/recovery, exponential retry, UnrecoverableError, reconciliation. |
+| **BullMQ E2E Timeout**     | `apps/api/src/socket/bullmqTimeout.integration.test.ts`             |  2/2  | **PASSED** | Live BullMQ → Worker → `restoreMatch` PG 16.15 → `recordTerminalEvent` → Redis pub/sub → Socket.IO broadcast.    |
+| **PG16 Atomic Tx Suite**   | `apps/api/src/socket/postgresAtomicPersistence.integration.test.ts` | 10/10 | **PASSED** | Live PG 16.15 atomic init, event & terminal-state tx rollback, `applyTimeout` envelope/replay, & concurrency.    |
+| **Canonical Identity**     | `apps/api/src/socket/canonicalIdentity.test.ts`                     |  7/7  | **PASSED** | Canonical `gameSlug` ↔ `gameId`, zero XO fallback in ready-check & `restoreMatch`, & failed room cleanup.        |
+| **Canonical Games PG16**   | `packages/shared/src/db/canonicalGames.integration.test.ts`         |  6/6  | **PASSED** | Live PG 16.15 canonical games seeding, idempotency, FK integrity for rooms/matches, and unknown game rejection.  |
+| **PostgreSQL 16 Recovery** | `apps/api/src/socket/postgresRecovery.integration.test.ts`          |  8/8  | **PASSED** | Live PG 16.15 recovery across all 6 games with dedicated canonical rooms (`match.game_id = room.game_id`).       |
+| **Player Socket Delivery** | `apps/api/src/socket/playerSocketDelivery.test.ts`                  |  4/4  | **PASSED** | Real network Socket.IO test: 2 players + 1 outsider, RPS choice masking, Trivia answer masking, room safety.     |
+| **Match Lifecycle**        | `apps/api/src/socket/matchLifecycle.test.ts`                        |  6/6  | **PASSED** | `matchmaking:match_ready` emission, real database room linkage, canonical game UUIDs, and fake ID elimination.   |
+| **Durable Recovery**       | `apps/api/src/socket/durableRecovery.test.ts`                       |  3/3  | **PASSED** | Deterministic event replay with preserved server entropy and timestamps across XO, Connect Four, and Chess.      |
+| **Resync Authorization**   | `apps/api/src/socket/resyncAuth.test.ts`                            |  6/6  | **PASSED** | Schema validation, participant membership verification, and private state masking for RPS and Trivia.            |
+| **Interactive UI**         | `packages/game-ui/src/interactiveUi.test.ts`                        | 11/11 | **PASSED** | Full 15x15 Ludo board rendering, safe squares, token click handlers, Web Crypto nonces, and RPS storage.         |
+| **Game UI Baseline**       | `packages/game-ui/src/gameUi.test.ts`                               | 10/10 | **PASSED** | All 6 game views static rendering, turn clocks, and callback dispatch.                                           |
+| **Live PG16 Constraints**  | `packages/shared/src/db/schema.integration.test.ts`                 |  9/9  | **PASSED** | PostgreSQL 16 referral tokens, account bootstrap, room atomic locking, and triggers.                             |
+| **Live Redis 7 Services**  | `apps/api/src/services/redisServices.integration.test.ts`           | 10/10 | **PASSED** | Redis 7 matchmaking FIFO queues, pop atomicity, multi-socket presence, and disconnect grace period.              |
+| **Engine Security**        | `packages/game-engine/src/security.test.ts`                         |  5/5  | **PASSED** | Server-authoritative information protection and move validation.                                                 |
+| **Socket Gateway**         | `apps/api/src/socket/index.test.ts`                                 | 21/21 | **PASSED** | Socket.IO authentication, JWT expiration, and channel routing.                                                   |
 
 ---
 
@@ -382,7 +383,8 @@ With all Stage 7 persistence, timeout durability, terminal-state atomicity, and 
 - [x] **Spectator vs Player Channels:** Spectator masked states to rooms, individualized states to user channels.
 - [x] **BullMQ End-to-End Timeout Execution (`ADR-034`):** `BullMQMatchTimerScheduler`, `apps/worker` `createMatchTimeoutHandler`, Redis pub/sub `MATCH_EVENTS_CHANNEL`, and Socket.IO masked broadcast verified (`bullmqTimeout.integration.test.ts` 2/2 live on PG 16.15 & Redis 7.4.12).
 - [x] **Strict Canonical Recovery (`restoreMatch`):** Removed `'xo'` fallback; unknown canonical `gameId`s fail safely without registering in-memory matches (`canonicalIdentity.test.ts` 7/7).
-- [x] **Quality Gates:** 355/355 tests passed (0 skipped, 0 failures across 47 test suites on live PG 16.15 & Redis 7.4.12), 750/750 headless simulations passed (0 drift), 0 lint errors/warnings, 0 secrets.
+- [x] **BullMQ Reliability, Retry & Reconciliation (`ADR-035`):** Recoverable deadline scheduling (`startMatch` fails closed, post-move preserves committed action), bounded exponential retry (`attempts: 5`, `removeOnFail: false`, `UnrecoverableError` for invalid/unsupported/policy-mismatch), and `reconcileMissingDeadlines()` verified (`bullmqReliability.integration.test.ts` 2/2 live on PG 16.15 & Redis 7.4.12).
+- [x] **Quality Gates:** 357/357 tests passed (0 skipped, 0 failures across 48 test suites on live PG 16.15 & Redis 7.4.12), 750/750 headless simulations passed (0 drift), 0 lint errors/warnings, 0 secrets.
 - [x] **Monetization Restrictions:** Hard-disabled (`MVP_MONETIZATION_ENABLED = false`).
 
 **Pending Independent Source Review Before Stage 8 Authorization.**
