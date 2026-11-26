@@ -345,6 +345,19 @@
 
 ---
 
+### ADR-033: Timeout Envelope Durability, Atomic Terminal Persistence & Failed Activation Compensation
+
+- **Status:** ACCEPTED & IMPLEMENTED
+- **Date:** 2026-11-26
+- **Context:** Independent review of `MoxyPlay_Review(10).zip` identified that `applyTimeout()` persisted timeout events before reducer execution with incomplete payloads and a zero-UUID `actorUserId`, terminal status/snapshot writes occurred outside the event transaction, and failed `matchmaking:ready_confirm` activations could leave an unused room open.
+- **Decision:**
+  1. `applyTimeout()` constructs the complete `SYSTEM` `ActionEnvelope` (`actorUserId: null`, `serverTimestampMs`, `expectedVersion`, `entropy: []`), runs `engine.reduce()` before persistence, persists `{ action, expectedVersion, serverTimestampMs, entropy }`, and updates memory only after persistence succeeds.
+  2. Added `IMatchRepository.recordTerminalEvent()` executing event insertion, conditional `matches` status/version/result update, and final `match_snapshots` insertion inside one PostgreSQL transaction for both player actions and timeout completions.
+  3. In `matchmaking:ready_confirm`, failures after `roomRepo.createRoom()` trigger compensating `roomRepo.cancelRoom({ roomId, hostUserId })` inside a safe `try/catch` (limitation: non-transactional across repositories; worst-case fallback if `cancelRoom` fails is TTL expiry via `expires_at`).
+- **Specification Reference:** Spec v1.4 §10.2, §10.4, §10.6A, §11.1
+
+---
+
 ## 2. Proposed Architectural Enhancements (Pending Staged Approval)
 
 _The following items are proposals for future phases. They are NOT active requirements for the MVP launch._

@@ -227,5 +227,142 @@ describe('Canonical Game Identity & Ready-Check Fail-Closed Verification', () =>
       socket1.off('matchmaking:match_ready', onMatchReady);
       socket2.off('matchmaking:match_ready', onMatchReady);
     });
+
+    it('cancels newly created room on failure after room creation (joinRoom failure) without touching unrelated rooms', async () => {
+      // Create an unrelated room that must remain untouched
+      const unrelated = await roomRepo.createRoom({
+        gameId: KNOWN_GAMES.xo.id,
+        hostUserId: user1Id,
+        visibility: 'PUBLIC',
+        maxPlayers: 2,
+      });
+
+      const originalJoinRoom = roomRepo.joinRoom.bind(roomRepo);
+      let createdRoomIdCaptured = '';
+      const originalCreateRoom = roomRepo.createRoom.bind(roomRepo);
+
+      roomRepo.createRoom = async (params) => {
+        const res = await originalCreateRoom(params);
+        createdRoomIdCaptured = res.room.id;
+        return res;
+      };
+      roomRepo.joinRoom = async () => {
+        throw new Error('SIMULATED_JOIN_ROOM_FAILURE');
+      };
+
+      try {
+        await matchmakingService.joinQueue({
+          gameSlug: 'xo',
+          userId: user1Id,
+          displayName: 'Identity P1',
+        });
+        const join2 = await matchmakingService.joinQueue({
+          gameSlug: 'xo',
+          userId: user2Id,
+          displayName: 'Identity P2',
+        });
+        const matchId = join2.match!.matchId;
+
+        let matchReadyEmitted = false;
+        const onMatchReady = () => {
+          matchReadyEmitted = true;
+        };
+        socket1.on('matchmaking:match_ready', onMatchReady);
+        socket2.on('matchmaking:match_ready', onMatchReady);
+
+        const cancelledPromise = new Promise<{ matchId: string; reason: string }>((resolve) => {
+          socket1.once('matchmaking:ready_check_cancelled', (p) => resolve(p));
+        });
+
+        socket1.emit('matchmaking:ready_confirm', { matchId });
+        await new Promise((r) => setTimeout(r, 50));
+        socket2.emit('matchmaking:ready_confirm', { matchId });
+
+        const cancelled = await cancelledPromise;
+        expect(cancelled.reason).toBe('INITIALIZATION_FAILED');
+        expect(matchReadyEmitted).toBe(false);
+        expect(createdRoomIdCaptured).not.toBe('');
+
+        const failedRoom = await roomRepo.getRoomById(createdRoomIdCaptured);
+        expect(failedRoom?.status).toBe('CANCELLED');
+
+        const untouchedRoom = await roomRepo.getRoomById(unrelated.room.id);
+        expect(untouchedRoom?.status).toBe('WAITING');
+
+        socket1.off('matchmaking:match_ready', onMatchReady);
+        socket2.off('matchmaking:match_ready', onMatchReady);
+      } finally {
+        roomRepo.createRoom = originalCreateRoom;
+        roomRepo.joinRoom = originalJoinRoom;
+      }
+    });
+
+    it('cancels newly created room when startMatch fails after players joined without touching unrelated rooms', async () => {
+      const unrelated = await roomRepo.createRoom({
+        gameId: KNOWN_GAMES.xo.id,
+        hostUserId: user2Id,
+        visibility: 'PUBLIC',
+        maxPlayers: 2,
+      });
+
+      const originalCreateMatch = matchRepo.createMatchWithInitialSnapshot.bind(matchRepo);
+      let createdRoomIdCaptured = '';
+      const originalCreateRoom = roomRepo.createRoom.bind(roomRepo);
+
+      roomRepo.createRoom = async (params) => {
+        const res = await originalCreateRoom(params);
+        createdRoomIdCaptured = res.room.id;
+        return res;
+      };
+      matchRepo.createMatchWithInitialSnapshot = async () => {
+        throw new Error('SIMULATED_START_MATCH_DB_FAILURE');
+      };
+
+      try {
+        await matchmakingService.joinQueue({
+          gameSlug: 'xo',
+          userId: user1Id,
+          displayName: 'Identity P1',
+        });
+        const join2 = await matchmakingService.joinQueue({
+          gameSlug: 'xo',
+          userId: user2Id,
+          displayName: 'Identity P2',
+        });
+        const matchId = join2.match!.matchId;
+
+        let matchReadyEmitted = false;
+        const onMatchReady = () => {
+          matchReadyEmitted = true;
+        };
+        socket1.on('matchmaking:match_ready', onMatchReady);
+        socket2.on('matchmaking:match_ready', onMatchReady);
+
+        const cancelledPromise = new Promise<{ matchId: string; reason: string }>((resolve) => {
+          socket1.once('matchmaking:ready_check_cancelled', (p) => resolve(p));
+        });
+
+        socket1.emit('matchmaking:ready_confirm', { matchId });
+        await new Promise((r) => setTimeout(r, 50));
+        socket2.emit('matchmaking:ready_confirm', { matchId });
+
+        const cancelled = await cancelledPromise;
+        expect(cancelled.reason).toBe('INITIALIZATION_FAILED');
+        expect(matchReadyEmitted).toBe(false);
+        expect(coordinator.getMatch(matchId)).toBeUndefined();
+
+        const failedRoom = await roomRepo.getRoomById(createdRoomIdCaptured);
+        expect(failedRoom?.status).toBe('CANCELLED');
+
+        const untouchedRoom = await roomRepo.getRoomById(unrelated.room.id);
+        expect(untouchedRoom?.status).toBe('WAITING');
+
+        socket1.off('matchmaking:match_ready', onMatchReady);
+        socket2.off('matchmaking:match_ready', onMatchReady);
+      } finally {
+        roomRepo.createRoom = originalCreateRoom;
+        matchRepo.createMatchWithInitialSnapshot = originalCreateMatch;
+      }
+    });
   });
 });

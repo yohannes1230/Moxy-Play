@@ -3,11 +3,11 @@
 ## Game UI & Frontend Integration: Remediation, Interactive Mini App Views, Server-Authoritative Lifecycle & Full Quality Verification
 
 **Document Reference:** `docs/STAGE_7_COMPLETION_REPORT.md`  
-**Date:** 23 November 2026  
+**Date:** 26 November 2026  
 **Git Branch:** `feature/stage-7-game-ui-frontend`  
-**Base Commit:** `0588f03`  
+**Base Commit:** `ab0d0e6`  
 **Controlling Specification:** `MOXY_PLAY_ANTIGRAVITY_SPEC.md` (v1.4)  
-**Status:** COMPLETE, REMEDIATED, HARDENED & VERIFIED
+**Status:** IMPLEMENTED & LOCALLY VERIFIED — FINAL ACCEPTANCE PENDING INDEPENDENT OWNER SOURCE REVIEW
 
 ---
 
@@ -47,26 +47,22 @@ All six authorized games—**XO (Tic-Tac-Toe)**, **Connect Four**, **Rock Paper 
 
 In PostgreSQL 16, `matches.game_id` references `games.id` and `matches.room_id` references `rooms.id`. Passing placeholder or zero-UUID values (`00000000-0000-0000-0000-000000000000`) violates foreign key constraints (`fk_matches_game_id`, `fk_matches_room_id`), causing SQLSTATE 23503 errors.
 
-### 2.2 Canonical Game Registry (`KNOWN_GAMES`)
+### 2.2 Canonical Game Registry (`CANONICAL_GAMES_LIST` & `KNOWN_GAMES`)
 
-To ensure relational integrity, `packages/shared/src/db/matches.ts` defines a canonical registry mapping all six official games to deterministic, immutable UUIDs:
+To ensure relational integrity, `packages/shared/src/db/matches.ts` defines `CANONICAL_GAMES_LIST` and `KNOWN_GAMES` mapping all six official games (and aliases) to deterministic, immutable UUIDs:
 
 ```typescript
-export const KNOWN_GAMES = {
-  xo: { id: '00000000-0000-0000-0000-000000000001', slug: 'xo', title: 'XO / Tic-Tac-Toe' },
-  ludo: { id: '00000000-0000-0000-0000-000000000002', slug: 'ludo', title: 'Ludo' },
-  chess: { id: '00000000-0000-0000-0000-000000000003', slug: 'chess', title: 'Chess' },
-  'connect-four': {
-    id: '00000000-0000-0000-0000-000000000004',
-    slug: 'connect-four',
-    title: 'Connect Four',
-  },
-  rps: { id: '00000000-0000-0000-0000-000000000005', slug: 'rps', title: 'Rock Paper Scissors' },
-  trivia: { id: '00000000-0000-0000-0000-000000000006', slug: 'trivia', title: 'Quick Trivia' },
-} as const;
+export const CANONICAL_GAMES_LIST: readonly CanonicalGameDefinition[] = [
+  { id: '10000000-0000-0000-0000-000000000001', slug: 'xo', name: 'XO (Tic-Tac-Toe)', ... },
+  { id: '10000000-0000-0000-0000-000000000002', slug: 'ludo', name: 'Ludo', ... },
+  { id: '10000000-0000-0000-0000-000000000003', slug: 'chess', name: 'Chess', ... },
+  { id: '10000000-0000-0000-0000-000000000004', slug: 'connect-four', name: 'Connect Four', ... },
+  { id: '10000000-0000-0000-0000-000000000005', slug: 'rps', name: 'Rock Paper Scissors', ... },
+  { id: '10000000-0000-0000-0000-000000000006', slug: 'trivia', name: 'Quick Trivia', ... },
+] as const;
 ```
 
-On server initialization, `ensureCanonicalGames()` automatically verifies or upserts these records in PostgreSQL.
+On server initialization, `ensureCanonicalGames()` automatically verifies or upserts these records in PostgreSQL, and `resolveCanonicalGame()` enforces strict `gameSlug` ↔ `gameId` consistency with zero XO fallback for unknown slugs.
 
 ### 2.3 `PostgresMatchRepository` Injection & Production Enforcement
 
@@ -118,34 +114,46 @@ In `apps/api/src/socket/multiGameCoordinator.ts`:
 
 1. Authoritative entropy is generated _prior_ to state reduction:
    ```typescript
-   const entropy = generateServerEntropy(activeEntry.gameSlug, action);
-   const envelope: ActionEnvelope = {
+   const entropy: { purpose: string; values: number[] }[] = [];
+   if (action.type === 'ROLL_DICE') {
+     const roll = randomInt(1, 7);
+     entropy.push({ purpose: 'DICE_ROLL', values: [roll] });
+   }
+   const envelope: ActionEnvelope<any> = {
      actionId,
+     actorType: 'PLAYER',
+     actorUserId,
+     clientAction: action,
+     serverTimestampMs,
      expectedVersion,
-     serverTimestampMs: Date.now(),
      entropy,
-     action,
    };
-   const newState = engine.reduce(activeEntry.state, envelope);
+   const nextState = engine.reduce(currentState, envelope);
    ```
-2. The action event payload persisted via `matchRepo.recordEvent()` contains the complete envelope:
+2. The action event payload persisted via `matchRepo.recordEvent()` (or `matchRepo.recordTerminalEvent()` when `nextState.status === 'COMPLETED'`) contains the complete envelope:
    ```json
    {
      "action": { "type": "ROLL_DICE" },
      "expectedVersion": 0,
      "serverTimestampMs": 1732394000000,
-     "entropy": [5]
+     "entropy": [{ "purpose": "DICE_ROLL", "values": [5] }]
    }
    ```
 
-### 4.2 Replay Without State Drift (`restoreMatch`)
+### 4.2 Authoritative Timeout Envelope, Terminal Persistence & Replay (`applyTimeout` / `recordTerminalEvent`)
+
+- **Timeout Durability (`applyTimeout`):** Constructs the complete `SYSTEM` `ActionEnvelope` (`actorType: 'SYSTEM'`, `actorUserId: null`, `clientAction: timeoutAction`, `serverTimestampMs`, `expectedVersion: turnVersion`, `entropy: []`) and executes `engine.reduce()` _before_ database persistence. Reducer errors abort without persisting an event or advancing `state_version`. The complete envelope payload is persisted atomically via `recordEvent()` or `recordTerminalEvent()`, and in-memory state is updated only after durable persistence succeeds.
+- **Terminal-State Atomicity (`recordTerminalEvent`):** For both normal actions and timeout-driven completion (`status === 'COMPLETED'`), `PostgresMatchRepository.recordTerminalEvent()` executes the `game_events` insert, conditional `matches` update (`state_version`, `status`, `result`, `ended_at`, `active_deadline_at`), and final `match_snapshots` insert inside a single PostgreSQL transaction. Any failure rolls back all three writes.
+- **Failed Activation Room Cleanup:** In `matchmaking:ready_confirm`, if room joining or `startMatch()` fails after `roomRepo.createRoom()` succeeds, a compensating `roomRepo.cancelRoom({ roomId, hostUserId })` call cancels the newly created room without affecting unrelated rooms. _Limitation:_ Compensation runs outside a cross-repository transaction; if `cancelRoom()` itself fails due to a database outage, the unused room remains bounded by `expires_at` rather than rolling back atomically.
+
+### 4.3 Replay Without State Drift (`restoreMatch`)
 
 When reconstructing state after server restart:
 
 1. `restoreMatch(matchId)` fetches match metadata and the append-only event log.
 2. Resolves `gameSlug` automatically from `matchRecord.gameId` via `KNOWN_GAMES`.
-3. Sequentially replays events using the stored `serverTimestampMs` and `entropy` from the historical event record.
-4. Restores exact participant roster and state version without regenerating random values.
+3. Sequentially replays both player actions and `SYSTEM` timeout events using the stored `serverTimestampMs`, `expectedVersion`, `actorType`, `actorUserId`, and `entropy` from `payloadJson` without substituting `created_at` or regenerating random values.
+4. Restores exact participant roster and state version.
 
 ---
 
@@ -251,16 +259,16 @@ Verified against live PostgreSQL **16.15** on port 5433 and live Redis **7.4.12*
 
 ```
 Test Files  46 passed (46)
-     Tests  346 passed | 0 skipped | 0 failed (346)
-  Duration  58.16s
+     Tests  352 passed | 0 skipped | 0 failed (352)
+  Duration  48.14s
 ```
 
 ### 10.2 Targeted Remediation Suites Passing 100%:
 
 | Test Suite                 | Location                                                            | Tests |   Status   | Scope Verified                                                                                                  |
 | :------------------------- | :------------------------------------------------------------------ | :---: | :--------: | :-------------------------------------------------------------------------------------------------------------- |
-| **PG16 Atomic Tx Suite**   | `apps/api/src/socket/postgresAtomicPersistence.integration.test.ts` |  6/6  | **PASSED** | Live PG 16.15 atomic `createMatchWithInitialSnapshot` rollback/retry, `recordEvent` rollback, & concurrency.    |
-| **Canonical Identity**     | `apps/api/src/socket/canonicalIdentity.test.ts`                     |  4/4  | **PASSED** | Canonical `gameSlug` ↔ `gameId` validation, mismatch/unsupported rejection, zero XO fallback in ready-check.    |
+| **PG16 Atomic Tx Suite**   | `apps/api/src/socket/postgresAtomicPersistence.integration.test.ts` | 10/10 | **PASSED** | Live PG 16.15 atomic init, event & terminal-state tx rollback, `applyTimeout` envelope/replay, & concurrency.   |
+| **Canonical Identity**     | `apps/api/src/socket/canonicalIdentity.test.ts`                     |  6/6  | **PASSED** | Canonical `gameSlug` ↔ `gameId` validation, zero XO fallback, and failed activation room cancellation cleanup.  |
 | **Canonical Games PG16**   | `packages/shared/src/db/canonicalGames.integration.test.ts`         |  6/6  | **PASSED** | Live PG 16.15 canonical games seeding, idempotency, FK integrity for rooms/matches, and unknown game rejection. |
 | **PostgreSQL 16 Recovery** | `apps/api/src/socket/postgresRecovery.integration.test.ts`          |  8/8  | **PASSED** | Live PG 16.15 recovery across all 6 games with dedicated canonical rooms (`match.game_id = room.game_id`).      |
 | **Player Socket Delivery** | `apps/api/src/socket/playerSocketDelivery.test.ts`                  |  4/4  | **PASSED** | Real network Socket.IO test: 2 players + 1 outsider, RPS choice masking, Trivia answer masking, room safety.    |
@@ -356,12 +364,12 @@ In strict compliance with ADR-002 and Specification v1.4 §0, §4.1, and §13.1:
 
 ## 16. Stage 8 Transition Readiness Checklist
 
-With all four P0 findings and all P1 findings resolved and verified by automated tests, Stage 7 is complete.
+With all Stage 7 persistence, timeout durability, terminal-state atomicity, and failed activation cleanup corrections implemented and verified locally against live PostgreSQL 16.15 and Redis 7.4.12, Stage 7 final acceptance remains **pending independent owner source review** (Stage 8 is not authorized yet):
 
-The project is fully prepared for Stage 8 progression:
-
-- [x] **PostgreSQL 16 Atomic Match & Event Persistence:** `createMatchWithInitialSnapshot` and transactional `recordEvent` (`ADR-031`, `ADR-032`) verified with 6/6 live PG 16.15 rollback & concurrency tests.
-- [x] **Canonical Game Identity Consistency:** `resolveCanonicalGame` enforced across coordinators and ready-check (`4/4` tests), zero fallback to XO, dedicated canonical rooms verified across all 6 games.
+- [x] **PostgreSQL 16 Atomic Match, Terminal & Event Persistence:** `createMatchWithInitialSnapshot`, transactional `recordEvent`, and transactional `recordTerminalEvent` (`ADR-031`, `ADR-032`, `ADR-033`) verified with 10/10 live PG 16.15 rollback, timeout recovery, & concurrency tests.
+- [x] **Timeout Envelope & Replay Integrity:** `applyTimeout()` executes reducer before persistence, stores full `SYSTEM` envelope (`actorUserId: null`, `serverTimestampMs`), and `restoreMatch()` replays exact original timestamp.
+- [x] **Failed Activation Cleanup:** `matchmaking:ready_confirm` cancels newly created rooms on failure (`canonicalIdentity.test.ts` 6/6).
+- [x] **Canonical Game Identity Consistency:** `resolveCanonicalGame` enforced across coordinators and ready-check (`6/6` tests), zero fallback to XO, dedicated canonical rooms verified across all 6 games.
 - [x] **PostgreSQL 16 Recovery Verified:** 8/8 tests passed against live PG 16.15 across all 6 games (XO, Ludo with entropy, Chess with clocks, C4, RPS, Trivia).
 - [x] **Player Socket Delivery Verified:** 4/4 real Socket.IO tests passed proving RPS & Trivia secret concealment and spectator safety.
 - [x] **Server-Authoritative Lifecycle:** Ready-check confirmation triggers real match initialization and emits `matchmaking:match_ready`; fake client IDs eliminated.
@@ -371,7 +379,7 @@ The project is fully prepared for Stage 8 progression:
 - [x] **15x15 Interactive Ludo Board:** Ethiopian ruleset layout with 52 track cells, 8 safe squares, home stretches, and click-to-move triggers.
 - [x] **Frontend State Synchronization:** Loading spinner before initial state, stable ref listeners without version churn.
 - [x] **Spectator vs Player Channels:** Spectator masked states to rooms, individualized states to user channels.
-- [x] **Quality Gates:** 346/346 tests passed (0 skipped, 0 failures across 46 test suites on live PG 16.15 & Redis 7.4.12), 750/750 headless simulations passed (0 drift), 0 lint errors/warnings, 0 secrets.
+- [x] **Quality Gates:** 352/352 tests passed (0 skipped, 0 failures across 46 test suites on live PG 16.15 & Redis 7.4.12), 750/750 headless simulations passed (0 drift), 0 lint errors/warnings, 0 secrets.
 - [x] **Monetization Restrictions:** Hard-disabled (`MVP_MONETIZATION_ENABLED = false`).
 
-**Ready for Stage 8 Authorization: Bot & Telegram Integration Hardening.**
+**Pending Independent Source Review Before Stage 8 Authorization.**

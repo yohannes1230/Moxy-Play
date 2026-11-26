@@ -507,6 +507,8 @@ export function setupSocketIO(
         gameSlug: string;
         players: { userId: string; displayName?: string; confirmed: boolean }[];
       } | null = null;
+      let createdRoomId: string | null = null;
+      let hostUserId: string | null = null;
 
       try {
         const parseResult = readyConfirmSchema.safeParse(rawPayload);
@@ -581,6 +583,7 @@ export function setupSocketIO(
           }
 
           const host = session.players[0]!;
+          hostUserId = host.userId;
           const createRes = await roomRepo.createRoom({
             gameId,
             hostUserId: host.userId,
@@ -588,6 +591,7 @@ export function setupSocketIO(
             maxPlayers: session.players.length,
           });
           const roomId = createRes.room.id;
+          createdRoomId = roomId;
 
           // Join the other players
           for (let i = 1; i < session.players.length; i++) {
@@ -642,6 +646,19 @@ export function setupSocketIO(
         }
       } catch (err) {
         console.error('Failed to initialize and persist match during ready_confirm:', err);
+        if (createdRoomId && hostUserId && roomRepo) {
+          try {
+            await roomRepo.cancelRoom({
+              roomId: createdRoomId,
+              hostUserId,
+            });
+          } catch (cleanupErr) {
+            console.error(
+              `Failed to compensate/cancel orphaned room ${createdRoomId} after ready_confirm failure:`,
+              cleanupErr
+            );
+          }
+        }
         if (session && session.players) {
           for (const p of session.players) {
             io.to(`user:${p.userId}`).emit('matchmaking:ready_check_cancelled', {

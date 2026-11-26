@@ -31,7 +31,7 @@
 | **Lint Status**                | `pnpm lint` passed with **0 errors / 0 warnings**                                                                        |
 | **Format Status**              | `pnpm format` passed (**100% compliance** with Prettier style)                                                           |
 | **Typecheck Status**           | **10/10 workspace projects** passing strict `tsc --noEmit` (100%)                                                        |
-| **Automated Tests**            | **346 passed \| 0 skipped \| 0 failed across 46 test suites** (100% test pass rate against live PG 16.15 & Redis 7.4.12) |
+| **Automated Tests**            | **352 passed \| 0 skipped \| 0 failed across 46 test suites** (100% test pass rate against live PG 16.15 & Redis 7.4.12) |
 | **Headless Simulation Pass**   | **750/750 automated matches simulated; 100% deterministic replay pass rate; 0 state drift**                              |
 | **Live Database Verification** | Canonical games seeded, 9/9 schema constraints & 8/8 multi-game recovery tests verified on PostgreSQL 16                 |
 | **Live Redis Verification**    | 10/10 service checks verified on Redis 7 (FIFO queues, atomic pop, multi-socket presence, grace period)                  |

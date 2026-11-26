@@ -117,13 +117,32 @@ export class XOMatchCoordinator {
     const events = await this.matchRepo.getEvents(matchId);
     for (const evt of events) {
       if (evt.sequenceNumber > state.stateVersion) {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const rawPayload = evt.payloadJson as any;
+        const clientAction =
+          rawPayload && typeof rawPayload === 'object' && 'action' in rawPayload
+            ? (rawPayload.action as XOAction)
+            : (evt.payloadJson as XOAction);
+        const serverTimestampMs =
+          rawPayload &&
+          typeof rawPayload === 'object' &&
+          typeof rawPayload.serverTimestampMs === 'number'
+            ? rawPayload.serverTimestampMs
+            : evt.createdAt.getTime();
+        const expectedVersion =
+          rawPayload &&
+          typeof rawPayload === 'object' &&
+          typeof rawPayload.expectedVersion === 'number'
+            ? rawPayload.expectedVersion
+            : evt.sequenceNumber - 1;
+
         const envelope: ActionEnvelope<XOAction> = {
           actionId: evt.actionId,
           actorType: evt.actorType,
           actorUserId: evt.actorUserId,
-          clientAction: evt.payloadJson as XOAction,
-          serverTimestampMs: evt.createdAt.getTime(),
-          expectedVersion: evt.sequenceNumber - 1,
+          clientAction,
+          serverTimestampMs,
+          expectedVersion,
           entropy: [],
         };
         state = xoEngine.reduce(state, envelope);
@@ -182,18 +201,39 @@ export class XOMatchCoordinator {
     const sequenceNumber = state.stateVersion + 1;
     const serverTimestampMs = Date.now();
 
-    // Persist event durably; enforces sequence uniqueness, action idempotency, and atomic version advancement
+    const envelope: ActionEnvelope<XOAction> = {
+      actionId,
+      actorType: 'PLAYER',
+      actorUserId,
+      clientAction: action,
+      serverTimestampMs,
+      expectedVersion,
+      entropy: [],
+    };
+
+    const nextState = xoEngine.reduce(state, envelope);
+    const eventInput = {
+      matchId,
+      sequenceNumber,
+      expectedVersion,
+      actionId,
+      actorType: 'PLAYER' as const,
+      actorUserId,
+      eventType: action.type,
+      payloadJson: action,
+    };
+
+    // Persist event durably (and terminal status + final snapshot atomically if COMPLETED)
     try {
-      await this.matchRepo.recordEvent({
-        matchId,
-        sequenceNumber,
-        expectedVersion,
-        actionId,
-        actorType: 'PLAYER',
-        actorUserId,
-        eventType: action.type,
-        payloadJson: action,
-      });
+      if (nextState.status === 'COMPLETED') {
+        await this.matchRepo.recordTerminalEvent(eventInput, {
+          status: 'COMPLETED',
+          result: nextState.outcome || null,
+          finalSnapshotState: nextState,
+        });
+      } else {
+        await this.matchRepo.recordEvent(eventInput);
+      }
     } catch (err: unknown) {
       const dbErr = err as {
         code?: string;
@@ -226,29 +266,7 @@ export class XOMatchCoordinator {
       throw err;
     }
 
-    const envelope: ActionEnvelope<XOAction> = {
-      actionId,
-      actorType: 'PLAYER',
-      actorUserId,
-      clientAction: action,
-      serverTimestampMs,
-      expectedVersion,
-      entropy: [],
-    };
-
-    const nextState = xoEngine.reduce(state, envelope);
     this.matches.set(matchId, nextState);
-
-    // If game ended, persist terminal status and snapshot
-    if (nextState.status === 'COMPLETED') {
-      await this.matchRepo.updateMatchStatus(
-        matchId,
-        nextState.stateVersion,
-        'COMPLETED',
-        nextState.outcome
-      );
-      await this.matchRepo.saveSnapshot(matchId, nextState.stateVersion, nextState);
-    }
 
     const publicState = xoEngine.getPublicState(nextState, actorUserId);
 
@@ -283,48 +301,60 @@ export class XOMatchCoordinator {
 
     const sequenceNumber = state.stateVersion + 1;
     const actionId = `timeout_${matchId}_${turnVersion}`;
-
-    try {
-      await this.matchRepo.recordEvent({
-        matchId,
-        sequenceNumber,
-        actionId,
-        actorType: 'SYSTEM',
-        eventType: 'TIMEOUT_EXPIRED',
-        payloadJson: { deadlineId, turnVersion },
-      });
-    } catch (err: unknown) {
-      const dbErr = err as { code?: string };
-      if (dbErr.code === '23505') {
-        return { success: false, errorCode: 'TIMEOUT_ALREADY_PROCESSED' };
-      }
-      throw err;
-    }
+    const serverTimestampMs = Date.now();
+    const timeoutAction = {
+      type: 'TIMEOUT_EXPIRED' as const,
+      matchId,
+      deadlineId,
+      turnVersion,
+    };
 
     const envelope: ActionEnvelope<XOAction> = {
       actionId,
       actorType: 'SYSTEM',
       actorUserId: null,
-      clientAction: {
-        type: 'TIMEOUT_EXPIRED',
-        matchId,
-        deadlineId,
-        turnVersion,
-      },
-      serverTimestampMs: Date.now(),
+      clientAction: timeoutAction as unknown as XOAction,
+      serverTimestampMs,
       expectedVersion: state.stateVersion,
       entropy: [],
     };
 
     const nextState = xoEngine.reduce(state, envelope);
-    this.matches.set(matchId, nextState);
-
-    await this.matchRepo.updateMatchStatus(
+    const eventInput = {
       matchId,
-      nextState.stateVersion,
-      'COMPLETED',
-      nextState.outcome
-    );
+      sequenceNumber,
+      expectedVersion: state.stateVersion,
+      actionId,
+      actorType: 'SYSTEM' as const,
+      actorUserId: null,
+      eventType: 'TIMEOUT_EXPIRED',
+      payloadJson: {
+        action: timeoutAction,
+        expectedVersion: state.stateVersion,
+        serverTimestampMs,
+        entropy: [],
+      },
+    };
+
+    try {
+      if (nextState.status === 'COMPLETED') {
+        await this.matchRepo.recordTerminalEvent(eventInput, {
+          status: 'COMPLETED',
+          result: nextState.outcome || null,
+          finalSnapshotState: nextState,
+        });
+      } else {
+        await this.matchRepo.recordEvent(eventInput);
+      }
+    } catch (err: unknown) {
+      const dbErr = err as { code?: string };
+      if (dbErr.code === '23505' || dbErr.code === 'STALE_VERSION') {
+        return { success: false, errorCode: 'TIMEOUT_ALREADY_PROCESSED' };
+      }
+      throw err;
+    }
+
+    this.matches.set(matchId, nextState);
 
     return { success: true, state: nextState };
   }

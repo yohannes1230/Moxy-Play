@@ -182,6 +182,12 @@ export interface RecordEventInput {
   payloadJson: unknown;
 }
 
+export interface TerminalCompletionInput {
+  status: 'COMPLETED' | 'ABANDONED' | 'DISPUTED';
+  result?: unknown;
+  finalSnapshotState: unknown;
+}
+
 export interface IMatchRepository {
   createMatch(input: CreateMatchInput): Promise<MatchRecord>;
   createMatchWithInitialSnapshot(
@@ -190,6 +196,10 @@ export interface IMatchRepository {
   ): Promise<MatchRecord>;
   getMatch(id: string): Promise<MatchRecord | null>;
   recordEvent(input: RecordEventInput): Promise<GameEventRecord>;
+  recordTerminalEvent(
+    input: RecordEventInput,
+    completion: TerminalCompletionInput
+  ): Promise<GameEventRecord>;
   getEvents(matchId: string): Promise<GameEventRecord[]>;
   saveSnapshot(matchId: string, stateVersion: number, stateJson: unknown): Promise<void>;
   getLatestSnapshot(matchId: string): Promise<MatchSnapshotRecord | null>;
@@ -351,6 +361,80 @@ export class PostgresMatchRepository implements IMatchRepository {
         );
         (err as unknown as { code: string }).code = 'STALE_VERSION';
         throw err;
+      }
+
+      return row as GameEventRecord;
+    });
+  }
+
+  public async recordTerminalEvent(
+    input: RecordEventInput,
+    completion: TerminalCompletionInput
+  ): Promise<GameEventRecord> {
+    if (completion.finalSnapshotState === undefined || completion.finalSnapshotState === null) {
+      throw new Error(
+        'INVALID_TERMINAL_SNAPSHOT: Terminal snapshot state must not be null or undefined'
+      );
+    }
+
+    const expectedVersion = input.expectedVersion ?? input.sequenceNumber - 1;
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    return await this.db.transaction(async (tx: any) => {
+      const [row] = await tx
+        .insert(schema.gameEvents)
+        .values({
+          id: input.id,
+          matchId: input.matchId,
+          sequenceNumber: input.sequenceNumber,
+          actionId: input.actionId,
+          actorType: input.actorType,
+          actorUserId: input.actorType === 'PLAYER' ? input.actorUserId || null : null,
+          eventType: input.eventType,
+          payloadJson: input.payloadJson,
+        })
+        .returning();
+
+      if (!row) {
+        throw new Error('EVENT_INSERT_FAILED: Failed to insert terminal game event');
+      }
+
+      const updated = await tx
+        .update(schema.matches)
+        .set({
+          stateVersion: input.sequenceNumber,
+          status: completion.status,
+          result: completion.result ?? null,
+          endedAt: new Date(),
+          activeDeadlineAt: null,
+        })
+        .where(
+          and(
+            eq(schema.matches.id, input.matchId),
+            eq(schema.matches.stateVersion, expectedVersion)
+          )
+        )
+        .returning({ id: schema.matches.id, stateVersion: schema.matches.stateVersion });
+
+      if (!Array.isArray(updated) || updated.length !== 1) {
+        const err = new Error(
+          `STALE_VERSION: Match ${input.matchId} is not at expected state_version ${expectedVersion}`
+        );
+        (err as unknown as { code: string }).code = 'STALE_VERSION';
+        throw err;
+      }
+
+      const [snapRow] = await tx
+        .insert(schema.matchSnapshots)
+        .values({
+          matchId: input.matchId,
+          stateVersion: input.sequenceNumber,
+          stateJson: completion.finalSnapshotState,
+        })
+        .returning();
+
+      if (!snapRow) {
+        throw new Error('SNAPSHOT_CREATION_FAILED: Failed to insert terminal match snapshot');
       }
 
       return row as GameEventRecord;
@@ -556,6 +640,26 @@ export class InMemoryMatchRepository implements IMatchRepository {
     // Update match stateVersion
     match.stateVersion = input.sequenceNumber;
 
+    return eventRecord;
+  }
+
+  public async recordTerminalEvent(
+    input: RecordEventInput,
+    completion: TerminalCompletionInput
+  ): Promise<GameEventRecord> {
+    if (completion.finalSnapshotState === undefined || completion.finalSnapshotState === null) {
+      throw new Error(
+        'INVALID_TERMINAL_SNAPSHOT: Terminal snapshot state must not be null or undefined'
+      );
+    }
+
+    const eventRecord = await this.recordEvent(input);
+    const match = this.matches.get(input.matchId)!;
+    match.status = completion.status;
+    match.result = completion.result ?? null;
+    match.endedAt = new Date();
+    match.activeDeadlineAt = null;
+    await this.saveSnapshot(input.matchId, input.sequenceNumber, completion.finalSnapshotState);
     return eventRecord;
   }
 

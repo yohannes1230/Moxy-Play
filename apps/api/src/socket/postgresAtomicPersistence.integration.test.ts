@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
+import { chessEngine } from '@moxy-play/game-engine';
 import { createServer } from 'node:http';
 import { io as Client, type Socket as ClientSocket } from 'socket.io-client';
 import jwt from 'jsonwebtoken';
@@ -543,6 +544,310 @@ describe(
           expect(restored?.state.board[0]).toBe('X');
           expect(restored?.state.board[4]).toBeNull();
         }
+      });
+    });
+
+    describe('3. P0 Timeout Event Persistence & Recovery (applyTimeout + restoreMatch)', () => {
+      it('persists complete SYSTEM timeout envelope, restores exact post-timeout state & serverTimestampMs, and rejects stale timeouts', async () => {
+        const matchId = '20202020-0000-4000-8000-000000000020';
+        createdMatchIds.push(matchId);
+
+        const coordinator1 = new MultiGameMatchCoordinator(matchRepo);
+        await coordinator1.startMatch({
+          matchId,
+          gameSlug: 'chess',
+          rulesetVersion: 'standard-fide-v1',
+          roomId: testRoomId,
+          gameId: KNOWN_GAMES.chess.id,
+          players,
+          startingPlayerSeat: 0,
+        });
+
+        const timeoutRes = await coordinator1.applyTimeout({
+          matchId,
+          deadlineId: 'dl-timeout-1',
+          turnVersion: 0,
+          timedOutUserId: testUserId1,
+        });
+
+        expect(timeoutRes.success).toBe(true);
+        expect(timeoutRes.state.status).toBe('COMPLETED');
+        expect(timeoutRes.state.stateVersion).toBe(1);
+
+        // Verify complete SYSTEM envelope stored in PG16 with actorUserId = null
+        const events = await matchRepo.getEvents(matchId);
+        expect(events).toHaveLength(1);
+        const evt = events[0]!;
+        expect(evt.actorType).toBe('SYSTEM');
+        expect(evt.actorUserId).toBeNull();
+        expect(evt.eventType).toBe('TIMEOUT_EXPIRED');
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const payload = evt.payloadJson as any;
+        expect(payload.expectedVersion).toBe(0);
+        expect(typeof payload.serverTimestampMs).toBe('number');
+        expect(Array.isArray(payload.entropy)).toBe(true);
+        expect(payload.action).toMatchObject({
+          type: 'TIMEOUT_EXPIRED',
+          userId: testUserId1,
+          deadlineId: 'dl-timeout-1',
+        });
+
+        // Delete the v1 snapshot temporarily to force restoreMatch() to replay the timeout event from v0 + game_events!
+        await sql!`DELETE FROM match_snapshots WHERE match_id = ${matchId} AND state_version = 1`;
+
+        const coordinator2 = new MultiGameMatchCoordinator(matchRepo);
+        const restored = await coordinator2.restoreMatch(matchId);
+        expect(restored).not.toBeNull();
+        expect(restored!.state).toEqual(timeoutRes.state);
+
+        // Direct check: shift evt.createdAt in DB and spy on chessEngine.reduce during restoreMatch
+        // to prove the exact payload.serverTimestampMs is passed (not evt.createdAt)
+        const shiftedCreatedAt = new Date(payload.serverTimestampMs - 60000);
+        await sql!`UPDATE game_events SET created_at = ${shiftedCreatedAt.toISOString()} WHERE id = ${evt.id}`;
+        const reduceSpy = vi.spyOn(chessEngine, 'reduce');
+        try {
+          const coordinator3 = new MultiGameMatchCoordinator(matchRepo);
+          const restoredAfterShift = await coordinator3.restoreMatch(matchId);
+          expect(restoredAfterShift!.state).toEqual(timeoutRes.state);
+          expect(reduceSpy).toHaveBeenCalled();
+          const replayEnvelope = reduceSpy.mock.calls[0]![1];
+          expect(replayEnvelope.serverTimestampMs).toBe(payload.serverTimestampMs);
+          expect(replayEnvelope.actorType).toBe('SYSTEM');
+          expect(replayEnvelope.actorUserId).toBeNull();
+        } finally {
+          reduceSpy.mockRestore();
+        }
+
+        // Stale timeout at turnVersion 0 must be rejected without altering state
+        const staleTimeout = await coordinator2.applyTimeout({
+          matchId,
+          deadlineId: 'dl-timeout-stale',
+          turnVersion: 0,
+          timedOutUserId: testUserId1,
+        });
+        expect(staleTimeout.success).toBe(false);
+        expect(staleTimeout.errorCode).toBe('TIMEOUT_SUPERSEDED');
+        expect((await matchRepo.getMatch(matchId))?.stateVersion).toBe(1);
+        expect(await matchRepo.getEvents(matchId)).toHaveLength(1);
+      });
+
+      it('leaves zero timeout events and does not advance state_version if reducer throws in applyTimeout', async () => {
+        const matchId = '20202020-0000-4000-8000-000000000021';
+        createdMatchIds.push(matchId);
+
+        const coordinator = new MultiGameMatchCoordinator(matchRepo);
+        await coordinator.startMatch({
+          matchId,
+          gameSlug: 'xo',
+          roomId: testRoomId,
+          gameId: KNOWN_GAMES.xo.id,
+          players,
+        });
+
+        const entry = coordinator.getMatch(matchId)!;
+        const originalReduce = entry.engine.reduce;
+        entry.engine.reduce = () => {
+          throw new Error('SIMULATED_TIMEOUT_REDUCER_FAILURE');
+        };
+
+        try {
+          const res = await coordinator.applyTimeout({
+            matchId,
+            deadlineId: 'dl-reducer-fail',
+            turnVersion: 0,
+            timedOutUserId: testUserId1,
+          });
+          expect(res.success).toBe(false);
+          expect(res.errorCode).toBe('REDUCER_ERROR');
+          expect(await matchRepo.getEvents(matchId)).toHaveLength(0);
+          expect((await matchRepo.getMatch(matchId))?.stateVersion).toBe(0);
+          expect(coordinator.getMatch(matchId)?.state.stateVersion).toBe(0);
+        } finally {
+          entry.engine.reduce = originalReduce;
+        }
+      });
+
+      it('prevents two concurrent applyTimeout calls from both committing in PG16', async () => {
+        const matchId = '20202020-0000-4000-8000-000000000022';
+        createdMatchIds.push(matchId);
+
+        const coordinatorA = new MultiGameMatchCoordinator(matchRepo);
+        await coordinatorA.startMatch({
+          matchId,
+          gameSlug: 'xo',
+          roomId: testRoomId,
+          gameId: KNOWN_GAMES.xo.id,
+          players,
+        });
+
+        const coordinatorB = new MultiGameMatchCoordinator(matchRepo);
+        await coordinatorB.restoreMatch(matchId);
+
+        const [tA, tB] = await Promise.all([
+          coordinatorA.applyTimeout({
+            matchId,
+            deadlineId: 'dl-race-A',
+            turnVersion: 0,
+            timedOutUserId: testUserId1,
+          }),
+          coordinatorB.applyTimeout({
+            matchId,
+            deadlineId: 'dl-race-B',
+            turnVersion: 0,
+            timedOutUserId: testUserId1,
+          }),
+        ]);
+
+        const successes = [tA, tB].filter((r) => r.success);
+        const failures = [tA, tB].filter((r) => !r.success);
+        expect(successes).toHaveLength(1);
+        expect(failures).toHaveLength(1);
+        expect(failures[0]!.errorCode).toBe('TIMEOUT_SUPERSEDED');
+
+        const dbMatch = await matchRepo.getMatch(matchId);
+        const dbEvents = await matchRepo.getEvents(matchId);
+        expect(dbMatch?.stateVersion).toBe(1);
+        expect(dbMatch?.status).toBe('COMPLETED');
+        expect(dbEvents).toHaveLength(1);
+      });
+    });
+
+    describe('4. P1 Atomic Terminal Match Persistence (recordTerminalEvent)', () => {
+      it('rolls back final event, status, and version if terminal status update or final snapshot insert fails in PG16', async () => {
+        const matchId = '20202020-0000-4000-8000-000000000030';
+        createdMatchIds.push(matchId);
+
+        const coordinator = new MultiGameMatchCoordinator(matchRepo);
+        await coordinator.startMatch({
+          matchId,
+          gameSlug: 'xo',
+          roomId: testRoomId,
+          gameId: KNOWN_GAMES.xo.id,
+          players,
+        });
+
+        // Play 4 moves so X (testUserId1) is 1 move from winning (0, 1 -> next 2)
+        await coordinator.handleAction({
+          matchId,
+          actorUserId: testUserId1,
+          actionId: 'term-1',
+          expectedVersion: 0,
+          action: { type: 'PLACE_MARK', cellIndex: 0 },
+        });
+        await coordinator.handleAction({
+          matchId,
+          actorUserId: testUserId2,
+          actionId: 'term-2',
+          expectedVersion: 1,
+          action: { type: 'PLACE_MARK', cellIndex: 3 },
+        });
+        await coordinator.handleAction({
+          matchId,
+          actorUserId: testUserId1,
+          actionId: 'term-3',
+          expectedVersion: 2,
+          action: { type: 'PLACE_MARK', cellIndex: 1 },
+        });
+        await coordinator.handleAction({
+          matchId,
+          actorUserId: testUserId2,
+          actionId: 'term-4',
+          expectedVersion: 3,
+          action: { type: 'PLACE_MARK', cellIndex: 4 },
+        });
+
+        // A. Force terminal snapshot insert failure on state_version = 5
+        await sql!`
+          CREATE OR REPLACE FUNCTION fn_fail_term_snap() RETURNS TRIGGER AS $$
+          BEGIN
+            IF NEW.match_id = '20202020-0000-4000-8000-000000000030'::uuid AND NEW.state_version = 5 THEN
+              RAISE EXCEPTION 'FORCED_TERMINAL_SNAPSHOT_FAILURE';
+            END IF;
+            RETURN NEW;
+          END;
+          $$ LANGUAGE plpgsql;
+        `;
+        await sql!`
+          CREATE TRIGGER trg_fail_term_snap
+          BEFORE INSERT ON match_snapshots
+          FOR EACH ROW EXECUTE FUNCTION fn_fail_term_snap();
+        `;
+
+        try {
+          await expect(
+            coordinator.handleAction({
+              matchId,
+              actorUserId: testUserId1,
+              actionId: 'term-5-win',
+              expectedVersion: 4,
+              action: { type: 'PLACE_MARK', cellIndex: 2 },
+            })
+          ).rejects.toThrow(/FORCED_TERMINAL_SNAPSHOT_FAILURE/);
+
+          // Prove complete rollback: 4 events only, state_version=4, status=IN_PROGRESS, in-memory state still at v4
+          expect(await matchRepo.getEvents(matchId)).toHaveLength(4);
+          const dbMatchAfterSnapFail = await matchRepo.getMatch(matchId);
+          expect(dbMatchAfterSnapFail?.stateVersion).toBe(4);
+          expect(dbMatchAfterSnapFail?.status).toBe('IN_PROGRESS');
+          expect(coordinator.getMatch(matchId)?.state.stateVersion).toBe(4);
+        } finally {
+          await sql!`DROP TRIGGER IF EXISTS trg_fail_term_snap ON match_snapshots`;
+          await sql!`DROP FUNCTION IF EXISTS fn_fail_term_snap()`;
+        }
+
+        // B. Force terminal status update failure when status becomes COMPLETED
+        await sql!`
+          CREATE OR REPLACE FUNCTION fn_fail_term_status() RETURNS TRIGGER AS $$
+          BEGIN
+            IF NEW.id = '20202020-0000-4000-8000-000000000030'::uuid AND NEW.status = 'COMPLETED' THEN
+              RAISE EXCEPTION 'FORCED_TERMINAL_STATUS_FAILURE';
+            END IF;
+            RETURN NEW;
+          END;
+          $$ LANGUAGE plpgsql;
+        `;
+        await sql!`
+          CREATE TRIGGER trg_fail_term_status
+          BEFORE UPDATE ON matches
+          FOR EACH ROW EXECUTE FUNCTION fn_fail_term_status();
+        `;
+
+        try {
+          await expect(
+            coordinator.handleAction({
+              matchId,
+              actorUserId: testUserId1,
+              actionId: 'term-5-win-retry1',
+              expectedVersion: 4,
+              action: { type: 'PLACE_MARK', cellIndex: 2 },
+            })
+          ).rejects.toThrow(/FORCED_TERMINAL_STATUS_FAILURE/);
+
+          expect(await matchRepo.getEvents(matchId)).toHaveLength(4);
+          const dbMatchAfterStatusFail = await matchRepo.getMatch(matchId);
+          expect(dbMatchAfterStatusFail?.stateVersion).toBe(4);
+          expect(dbMatchAfterStatusFail?.status).toBe('IN_PROGRESS');
+        } finally {
+          await sql!`DROP TRIGGER IF EXISTS trg_fail_term_status ON matches`;
+          await sql!`DROP FUNCTION IF EXISTS fn_fail_term_status()`;
+        }
+
+        // C. Now allow winning move to commit atomically
+        const winRes = await coordinator.handleAction({
+          matchId,
+          actorUserId: testUserId1,
+          actionId: 'term-5-win-final',
+          expectedVersion: 4,
+          action: { type: 'PLACE_MARK', cellIndex: 2 },
+        });
+        expect(winRes.success).toBe(true);
+        expect(winRes.state.status).toBe('COMPLETED');
+        expect(await matchRepo.getEvents(matchId)).toHaveLength(5);
+        const finalDbMatch = await matchRepo.getMatch(matchId);
+        expect(finalDbMatch?.stateVersion).toBe(5);
+        expect(finalDbMatch?.status).toBe('COMPLETED');
+        const latestSnap = await matchRepo.getLatestSnapshot(matchId);
+        expect(latestSnap?.stateVersion).toBe(5);
       });
     });
   }

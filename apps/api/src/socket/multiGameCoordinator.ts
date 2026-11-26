@@ -365,23 +365,34 @@ export class MultiGameMatchCoordinator {
       };
     }
 
-    // Persist event durably with complete envelope metadata; enforces sequence uniqueness, action idempotency, and atomic version advancement
-    try {
-      await this.matchRepo.recordEvent({
-        matchId,
-        sequenceNumber,
+    const outcome = engine.getOutcome ? engine.getOutcome(nextState) : nextState.outcome;
+    const eventInput = {
+      matchId,
+      sequenceNumber,
+      expectedVersion,
+      actionId,
+      actorType: 'PLAYER' as const,
+      actorUserId,
+      eventType: action.type || 'ACTION',
+      payloadJson: {
+        action,
         expectedVersion,
-        actionId,
-        actorType: 'PLAYER',
-        actorUserId,
-        eventType: action.type || 'ACTION',
-        payloadJson: {
-          action,
-          expectedVersion,
-          serverTimestampMs,
-          entropy,
-        },
-      });
+        serverTimestampMs,
+        entropy,
+      },
+    };
+
+    // Persist event durably (and terminal status + final snapshot atomically if COMPLETED)
+    try {
+      if (nextState.status === 'COMPLETED') {
+        await this.matchRepo.recordTerminalEvent(eventInput, {
+          status: 'COMPLETED',
+          result: outcome || null,
+          finalSnapshotState: nextState,
+        });
+      } else {
+        await this.matchRepo.recordEvent(eventInput);
+      }
     } catch (err: unknown) {
       const dbErr = err as {
         code?: string;
@@ -416,20 +427,7 @@ export class MultiGameMatchCoordinator {
 
     entry.state = nextState;
 
-    // If game ended, persist terminal status and snapshot
-    if (nextState.status === 'COMPLETED') {
-      const outcome = engine.getOutcome ? engine.getOutcome(nextState) : nextState.outcome;
-      await this.matchRepo.updateMatchStatus(
-        matchId,
-        nextState.stateVersion,
-        'COMPLETED',
-        outcome || null
-      );
-      await this.matchRepo.saveSnapshot(matchId, nextState.stateVersion, nextState);
-    }
-
     const publicState = this.getPublicState(matchId, actorUserId);
-    const outcome = engine.getOutcome ? engine.getOutcome(nextState) : nextState.outcome;
 
     return {
       success: true,
@@ -476,6 +474,7 @@ export class MultiGameMatchCoordinator {
 
     const sequenceNumber = currentState.stateVersion + 1;
     const serverTimestampMs = Date.now();
+    const actionId = `sys-timeout-${deadlineId}`;
 
     const timeoutAction = {
       type: 'TIMEOUT_EXPIRED',
@@ -483,40 +482,79 @@ export class MultiGameMatchCoordinator {
       deadlineId,
     };
 
-    await this.matchRepo.recordEvent({
-      matchId,
-      sequenceNumber,
-      actionId: `sys-timeout-${deadlineId}`,
-      actorType: 'SYSTEM',
-      actorUserId: '00000000-0000-0000-0000-000000000000',
-      eventType: 'TIMEOUT_EXPIRED',
-      payloadJson: timeoutAction,
-    });
-
+    // 1. Construct complete authoritative SYSTEM ActionEnvelope before reducer & persistence
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const envelope: ActionEnvelope<any> = {
-      actionId: `sys-timeout-${deadlineId}`,
+      actionId,
       actorType: 'SYSTEM',
-      actorUserId: '00000000-0000-0000-0000-000000000000',
+      actorUserId: null,
       clientAction: timeoutAction,
       serverTimestampMs,
       expectedVersion: turnVersion,
       entropy: [],
     };
 
-    const nextState = engine.reduce(currentState, envelope);
-    entry.state = nextState;
+    // 2. Execute reducer BEFORE attempting to persist event; if reducer fails, do not persist!
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let nextState: any;
+    try {
+      nextState = engine.reduce(currentState, envelope);
+    } catch (err: unknown) {
+      return {
+        success: false,
+        errorCode: 'REDUCER_ERROR',
+        errorMessage: err instanceof Error ? err.message : 'Timeout reducer execution failed',
+      };
+    }
 
     const outcome = engine.getOutcome ? engine.getOutcome(nextState) : nextState.outcome;
-    if (nextState.status === 'COMPLETED') {
-      await this.matchRepo.updateMatchStatus(
-        matchId,
-        nextState.stateVersion,
-        'COMPLETED',
-        outcome || null
-      );
-      await this.matchRepo.saveSnapshot(matchId, nextState.stateVersion, nextState);
+    const eventInput = {
+      matchId,
+      sequenceNumber,
+      expectedVersion: turnVersion,
+      actionId,
+      actorType: 'SYSTEM' as const,
+      actorUserId: null,
+      eventType: 'TIMEOUT_EXPIRED',
+      payloadJson: {
+        action: timeoutAction,
+        expectedVersion: turnVersion,
+        serverTimestampMs,
+        entropy: [],
+      },
+    };
+
+    // 3. Persist complete envelope durably (and terminal status + final snapshot atomically if COMPLETED)
+    try {
+      if (nextState.status === 'COMPLETED') {
+        await this.matchRepo.recordTerminalEvent(eventInput, {
+          status: 'COMPLETED',
+          result: outcome || null,
+          finalSnapshotState: nextState,
+        });
+      } else {
+        await this.matchRepo.recordEvent(eventInput);
+      }
+    } catch (err: unknown) {
+      const dbErr = err as {
+        code?: string;
+        constraint_name?: string;
+        constraint?: string;
+        message?: string;
+      };
+      if (dbErr.code === '23505' || dbErr.code === 'STALE_VERSION') {
+        return {
+          success: false,
+          errorCode: 'TIMEOUT_SUPERSEDED',
+          errorMessage:
+            dbErr.message || `Timeout ${actionId} superseded by concurrent or duplicate action`,
+        };
+      }
+      throw err;
     }
+
+    // 4. Update in-memory state ONLY after durable persistence succeeds
+    entry.state = nextState;
 
     return {
       success: true,
