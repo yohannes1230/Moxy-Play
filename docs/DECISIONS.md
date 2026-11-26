@@ -358,6 +358,21 @@
 
 ---
 
+### ADR-034: Production BullMQ Match Timer Scheduling, Worker Timeout Execution & Strict Canonical Recovery
+
+- **Status:** ACCEPTED & IMPLEMENTED
+- **Date:** 2026-11-26
+- **Context:** Final Stage 7 review noted that `apps/worker/src/index.ts` only logged timer jobs, `createTimerQueue()` had no production callers, and `MultiGameMatchCoordinator.restoreMatch()` still contained a fallback to `'xo'` when `gameEntry` was missing.
+- **Decision:**
+  1. Extracted `MultiGameMatchCoordinator` and `createMatchTimeoutHandler()` into `@moxy-play/game-engine` (`packages/game-engine/src/coordinator.ts`, re-exported by `apps/api/src/socket/multiGameCoordinator.ts`) so both `apps/api` and `apps/worker` execute the identical authoritative coordinator and `applyTimeout()` logic.
+  2. Added `IMatchTimerScheduler` and `MATCH_EVENTS_CHANNEL` in `@moxy-play/shared`. Implemented `BullMQMatchTimerScheduler` in `apps/api/src/services/timerScheduler.ts` (wired in `apps/api/src/server.ts`) and `BullMQWorkerTimerScheduler` in `apps/worker/src/queues/timers.ts`.
+  3. `MultiGameMatchCoordinator` schedules BullMQ timer jobs (`timer_${matchId}_${deadlineId}_${turnVersion}`) via `engine.getNextDeadline()` on `startMatch()`, `handleAction()`, and non-terminal `applyTimeout()`, cancelling superseded jobs when turns advance.
+  4. `apps/worker/src/index.ts` executes `createMatchTimeoutHandler()` (`coordinator.applyTimeout()` -> `restoreMatch()` from PostgreSQL 16 -> `recordTerminalEvent()`/`recordEvent()`) and publishes `TIMEOUT_APPLIED` on `MATCH_EVENTS_CHANNEL` (`moxy:match:events`). `apps/api` subscribes to `MATCH_EVENTS_CHANNEL`, reloads the match from PostgreSQL, and broadcasts spectator-masked (`room:${matchId}`) and player-masked (`user:${p.id}`) Socket.IO updates.
+  5. Removed the `'xo'` fallback from `restoreMatch()`; unknown or mismatched canonical `gameId`s log a diagnostic and return `null` without registering any in-memory match.
+- **Specification Reference:** Spec v1.4 §10.2, §10.4, §11.1, §12.2
+
+---
+
 ## 2. Proposed Architectural Enhancements (Pending Staged Approval)
 
 _The following items are proposals for future phases. They are NOT active requirements for the MVP launch._

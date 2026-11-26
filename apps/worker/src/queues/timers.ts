@@ -1,6 +1,14 @@
 import { Queue, Worker, type Job } from 'bullmq';
 import { z } from 'zod';
 import { loadEnv } from '@moxy-play/config';
+import { type IMatchTimerScheduler, type MatchTimerScheduleInput } from '@moxy-play/shared';
+import {
+  createMatchTimeoutHandler,
+  type MatchTimeoutHandlerOptions,
+  type MatchTimeoutJobPayload,
+} from '@moxy-play/game-engine';
+
+export { createMatchTimeoutHandler, type MatchTimeoutHandlerOptions, type MatchTimeoutJobPayload };
 
 export const timerJobDataSchema = z.object({
   matchId: z.string().uuid({ message: 'matchId must be a valid UUIDv4' }),
@@ -17,9 +25,13 @@ export type TimerJobData = z.infer<typeof timerJobDataSchema>;
 
 export const TIMER_QUEUE_NAME = 'match-timers';
 
-export function createTimerQueue() {
+export function buildTimerJobId(matchId: string, deadlineId: string, turnVersion: number): string {
+  return `timer_${matchId}_${deadlineId}_${turnVersion}`;
+}
+
+export function createTimerQueue(redisUrlStr?: string) {
   const env = loadEnv();
-  const redisUrl = new URL(env.REDIS_URL);
+  const redisUrl = new URL(redisUrlStr || env.REDIS_URL);
 
   return new Queue<TimerJobData>(TIMER_QUEUE_NAME, {
     connection: {
@@ -30,18 +42,53 @@ export function createTimerQueue() {
   });
 }
 
+export class BullMQWorkerTimerScheduler implements IMatchTimerScheduler {
+  constructor(private readonly queue: Queue<TimerJobData>) {}
+
+  public async scheduleTimer(input: MatchTimerScheduleInput): Promise<void> {
+    const delay = Math.max(0, input.deadlineAtMs - Date.now());
+    const jobId = buildTimerJobId(input.matchId, input.deadlineId, input.turnVersion);
+    await this.queue.add(
+      'match-timeout',
+      {
+        matchId: input.matchId,
+        deadlineId: input.deadlineId,
+        turnVersion: input.turnVersion,
+        ...(input.targetPlayerId ? { targetPlayerId: input.targetPlayerId } : {}),
+        policy: input.policy,
+      },
+      {
+        delay,
+        jobId,
+        removeOnComplete: true,
+        removeOnFail: false,
+      }
+    );
+  }
+
+  public async cancelTimer(
+    matchId: string,
+    deadlineId: string,
+    turnVersion: number
+  ): Promise<void> {
+    const jobId = buildTimerJobId(matchId, deadlineId, turnVersion);
+    const job = await this.queue.getJob(jobId);
+    if (job) {
+      await job.remove().catch(() => {});
+    }
+  }
+}
+
 /**
  * Creates the BullMQ worker for match deadline timers.
  * Validates payload schema strictly before invoking the handler.
- *
- * NOTE FOR STAGE 2:
- * This worker encapsulates the queue infrastructure and data validation.
- * Authoritative timeout resolution (verifying current stateVersion === job.turnVersion
- * in Redis hot state and executing pure reducer transition) will be wired in Stages 4 & 5.
  */
-export function createTimerWorker(onTimeoutExpired: (data: TimerJobData) => Promise<void>) {
+export function createTimerWorker(
+  onTimeoutExpired: (data: TimerJobData) => Promise<void>,
+  redisUrlStr?: string
+) {
   const env = loadEnv();
-  const redisUrl = new URL(env.REDIS_URL);
+  const redisUrl = new URL(redisUrlStr || env.REDIS_URL);
 
   return new Worker<TimerJobData>(
     TIMER_QUEUE_NAME,
@@ -59,7 +106,7 @@ export function createTimerWorker(onTimeoutExpired: (data: TimerJobData) => Prom
         `[Worker] Processing timer expiration for match=${validData.matchId}, deadline=${validData.deadlineId}, turnVersion=${validData.turnVersion}`
       );
 
-      // 2. Delegate to timeout resolution handler
+      // 2. Delegate to authoritative timeout resolution handler
       await onTimeoutExpired(validData);
     },
     {

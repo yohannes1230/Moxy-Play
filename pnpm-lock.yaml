@@ -78,6 +78,9 @@ importers:
       '@moxy-play/validation':
         specifier: workspace:*
         version: link:../../packages/validation
+      bullmq:
+        specifier: ^5.81.5
+        version: 5.81.5
       dotenv:
         specifier: ^16.4.7
         version: 16.6.1

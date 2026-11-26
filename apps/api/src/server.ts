@@ -2,10 +2,12 @@ import fastify from 'fastify';
 import cors from '@fastify/cors';
 import sensible from '@fastify/sensible';
 import { loadEnv } from '@moxy-play/config';
+import { Redis } from 'ioredis';
 import {
   type IPlayerRepository,
   type IRoomRepository,
   type IMatchRepository,
+  type IMatchTimerScheduler,
   PostgresPlayerRepository,
   InMemoryPlayerRepository,
   PostgresRoomRepository,
@@ -24,6 +26,7 @@ import { type IMatchmakingService, InMemoryMatchmakingService } from './services
 import { RedisMatchmakingService } from './services/redisMatchmaking.js';
 import { type IPresenceService, InMemoryPresenceService } from './services/presence.js';
 import { RedisPresenceService } from './services/redisPresence.js';
+import { BullMQMatchTimerScheduler } from './services/timerScheduler.js';
 
 export interface BuildServerOptions {
   playerRepo?: IPlayerRepository;
@@ -31,6 +34,8 @@ export interface BuildServerOptions {
   matchRepo?: IMatchRepository;
   matchmakingService?: IMatchmakingService;
   presenceService?: IPresenceService;
+  timerScheduler?: IMatchTimerScheduler;
+  matchEventSubscriber?: Redis;
 }
 
 export async function buildServer(options: BuildServerOptions = {}) {
@@ -128,13 +133,36 @@ export async function buildServer(options: BuildServerOptions = {}) {
   await app.register(lobbyRoutes, { prefix: '/api/v1/lobby' });
   await app.register(roomRoutes, { prefix: '/api/v1/rooms' });
 
-  // Attach Socket.IO with hardened CORS origin, playerRepo, roomRepo, matchRepo, and matchmaking
+  const ownedTimerScheduler =
+    !options.timerScheduler && env.REDIS_URL && env.NODE_ENV !== 'test'
+      ? new BullMQMatchTimerScheduler(env.REDIS_URL)
+      : undefined;
+  const timerScheduler = options.timerScheduler || ownedTimerScheduler;
+
+  const ownedMatchEventSubscriber =
+    !options.matchEventSubscriber && env.REDIS_URL && env.NODE_ENV !== 'test'
+      ? new Redis(env.REDIS_URL, { maxRetriesPerRequest: null })
+      : undefined;
+  const matchEventSubscriber = options.matchEventSubscriber || ownedMatchEventSubscriber;
+
+  // Attach Socket.IO with hardened CORS origin, repositories, matchmaking, and timer scheduler
   const io = setupSocketIO(app.server, env.CORS_ORIGIN, {
     playerRepo,
     roomRepo,
     matchRepo,
     matchmakingService,
     presenceService,
+    timerScheduler,
+    matchEventSubscriber,
+  });
+
+  app.addHook('onClose', async () => {
+    if (ownedTimerScheduler) {
+      await ownedTimerScheduler.close().catch(() => {});
+    }
+    if (ownedMatchEventSubscriber) {
+      await ownedMatchEventSubscriber.quit().catch(() => {});
+    }
   });
 
   return { app, io };

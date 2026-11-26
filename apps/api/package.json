@@ -17,6 +17,7 @@
     "@moxy-play/game-engine": "workspace:*",
     "@moxy-play/shared": "workspace:*",
     "@moxy-play/validation": "workspace:*",
+    "bullmq": "^5.81.5",
     "dotenv": "^16.4.7",
     "fastify": "^5.2.0",
     "ioredis": "^5.4.2",

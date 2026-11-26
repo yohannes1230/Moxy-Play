@@ -1,9 +1,9 @@
 # MOXY PLAY — REQUIREMENTS TRACEABILITY MATRIX
 
 **Document Reference:** `docs/REQUIREMENTS_TRACEABILITY.md`  
-**Current Version:** 2.2  
+**Current Version:** 2.3  
 **Last Updated:** 26 November 2026  
-**Status:** Stage 7 Final Durability Corrections Implemented & Verified Locally (352/352 Tests on PG 16.15 & Redis 7.4.12; Pending Independent Review)
+**Status:** Stage 7 Timer Execution & Strict Recovery Implemented & Verified Locally (355/355 Tests on PG 16.15 & Redis 7.4.12; Pending Independent Review)
 
 ---
 
@@ -71,3 +71,5 @@ Every architectural and functional requirement is assigned a unique identifier, 
 | **TIMEOUT-001**   | Durability  | Complete `SYSTEM` timeout envelope (`actorUserId: null`), reduce-before-persist, exact `serverTimestampMs` replay, & concurrency safety       | Spec v1.4 §10.2, §10.4    |    P0    | `apps/api/src/socket/multiGameCoordinator.ts`, `xoCoordinator.ts`             | `apps/api/src/socket/postgresAtomicPersistence.integration.test.ts` (3 timeout tests live on PG 16.15)    | `VERIFIED` |
 | **TERMINAL-001**  | Persistence | Atomic terminal match persistence (`recordTerminalEvent`): final event, version, `COMPLETED` status/result, & final snapshot in one PG tx     | Spec v1.4 §10.2, §11.1    |    P1    | `packages/shared/src/db/matches.ts`, `multiGameCoordinator.ts`                | `apps/api/src/socket/postgresAtomicPersistence.integration.test.ts` (terminal rollback tests on PG 16.15) | `VERIFIED` |
 | **CLEANUP-001**   | Lifecycle   | Compensating `cancelRoom` cleanup on failed `matchmaking:ready_confirm` activation without affecting unrelated rooms                          | Spec v1.4 §10.6A          |    P1    | `apps/api/src/socket/index.ts`                                                | `apps/api/src/socket/canonicalIdentity.test.ts` (2 room cleanup tests passed)                             | `VERIFIED` |
+| **BULLMQ-001**    | Timers      | Complete BullMQ timer scheduling, cancellation, worker `applyTimeout` via PG16 restore, & Redis pub/sub Socket.IO masked broadcast            | Spec v1.4 §10.4, §12.2    |    P0    | `packages/game-engine/src/coordinator.ts`, `apps/worker`, `apps/api`          | `apps/api/src/socket/bullmqTimeout.integration.test.ts` (2 e2e tests live on PG 16.15 & Redis 7.4.12)     | `VERIFIED` |
+| **RECOVERY-002**  | Integrity   | Strict canonical `gameId` resolution in `restoreMatch()` with zero XO fallback; unknown/unsupported IDs rejected safely                       | Spec v1.4 §11.1           |    P1    | `packages/game-engine/src/coordinator.ts`                                     | `apps/api/src/socket/canonicalIdentity.test.ts` (unsupported gameId recovery test passed)                 | `VERIFIED` |

@@ -258,17 +258,18 @@ To ensure fair play across multiplayer sessions:
 Verified against live PostgreSQL **16.15** on port 5433 and live Redis **7.4.12** on port 6379:
 
 ```
-Test Files  46 passed (46)
-     Tests  352 passed | 0 skipped | 0 failed (352)
-  Duration  48.14s
+Test Files  47 passed (47)
+     Tests  355 passed | 0 skipped | 0 failed (355)
+  Duration  33.51s
 ```
 
 ### 10.2 Targeted Remediation Suites Passing 100%:
 
 | Test Suite                 | Location                                                            | Tests |   Status   | Scope Verified                                                                                                  |
 | :------------------------- | :------------------------------------------------------------------ | :---: | :--------: | :-------------------------------------------------------------------------------------------------------------- |
+| **BullMQ E2E Timeout**     | `apps/api/src/socket/bullmqTimeout.integration.test.ts`             |  2/2  | **PASSED** | Live BullMQ → Worker → `restoreMatch` PG 16.15 → `recordTerminalEvent` → Redis pub/sub → Socket.IO broadcast.   |
 | **PG16 Atomic Tx Suite**   | `apps/api/src/socket/postgresAtomicPersistence.integration.test.ts` | 10/10 | **PASSED** | Live PG 16.15 atomic init, event & terminal-state tx rollback, `applyTimeout` envelope/replay, & concurrency.   |
-| **Canonical Identity**     | `apps/api/src/socket/canonicalIdentity.test.ts`                     |  6/6  | **PASSED** | Canonical `gameSlug` ↔ `gameId` validation, zero XO fallback, and failed activation room cancellation cleanup.  |
+| **Canonical Identity**     | `apps/api/src/socket/canonicalIdentity.test.ts`                     |  7/7  | **PASSED** | Canonical `gameSlug` ↔ `gameId`, zero XO fallback in ready-check & `restoreMatch`, & failed room cleanup.       |
 | **Canonical Games PG16**   | `packages/shared/src/db/canonicalGames.integration.test.ts`         |  6/6  | **PASSED** | Live PG 16.15 canonical games seeding, idempotency, FK integrity for rooms/matches, and unknown game rejection. |
 | **PostgreSQL 16 Recovery** | `apps/api/src/socket/postgresRecovery.integration.test.ts`          |  8/8  | **PASSED** | Live PG 16.15 recovery across all 6 games with dedicated canonical rooms (`match.game_id = room.game_id`).      |
 | **Player Socket Delivery** | `apps/api/src/socket/playerSocketDelivery.test.ts`                  |  4/4  | **PASSED** | Real network Socket.IO test: 2 players + 1 outsider, RPS choice masking, Trivia answer masking, room safety.    |
@@ -379,7 +380,9 @@ With all Stage 7 persistence, timeout durability, terminal-state atomicity, and 
 - [x] **15x15 Interactive Ludo Board:** Ethiopian ruleset layout with 52 track cells, 8 safe squares, home stretches, and click-to-move triggers.
 - [x] **Frontend State Synchronization:** Loading spinner before initial state, stable ref listeners without version churn.
 - [x] **Spectator vs Player Channels:** Spectator masked states to rooms, individualized states to user channels.
-- [x] **Quality Gates:** 352/352 tests passed (0 skipped, 0 failures across 46 test suites on live PG 16.15 & Redis 7.4.12), 750/750 headless simulations passed (0 drift), 0 lint errors/warnings, 0 secrets.
+- [x] **BullMQ End-to-End Timeout Execution (`ADR-034`):** `BullMQMatchTimerScheduler`, `apps/worker` `createMatchTimeoutHandler`, Redis pub/sub `MATCH_EVENTS_CHANNEL`, and Socket.IO masked broadcast verified (`bullmqTimeout.integration.test.ts` 2/2 live on PG 16.15 & Redis 7.4.12).
+- [x] **Strict Canonical Recovery (`restoreMatch`):** Removed `'xo'` fallback; unknown canonical `gameId`s fail safely without registering in-memory matches (`canonicalIdentity.test.ts` 7/7).
+- [x] **Quality Gates:** 355/355 tests passed (0 skipped, 0 failures across 47 test suites on live PG 16.15 & Redis 7.4.12), 750/750 headless simulations passed (0 drift), 0 lint errors/warnings, 0 secrets.
 - [x] **Monetization Restrictions:** Hard-disabled (`MVP_MONETIZATION_ENABLED = false`).
 
 **Pending Independent Source Review Before Stage 8 Authorization.**

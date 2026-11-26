@@ -19,6 +19,7 @@ export * from './rps/index.js';
 export * from './rps/simulate.js';
 export * from './trivia/index.js';
 export * from './trivia/simulate.js';
+export * from './coordinator.js';
 
 /**
  * Authoritative Moxy Play Game Registry

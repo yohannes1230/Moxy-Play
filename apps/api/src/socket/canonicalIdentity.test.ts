@@ -1,9 +1,10 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { createServer } from 'node:http';
 import { io as Client, type Socket as ClientSocket } from 'socket.io-client';
 import jwt from 'jsonwebtoken';
 import { setupSocketIO } from './index.js';
 import { MultiGameMatchCoordinator } from './multiGameCoordinator.js';
+import { xoEngine } from '@moxy-play/game-engine';
 import {
   InMemoryPlayerRepository,
   InMemoryRoomRepository,
@@ -104,6 +105,41 @@ describe('Canonical Game Identity & Ready-Check Fail-Closed Verification', () =>
     ).rejects.toThrow(/UNSUPPORTED_GAME/);
     expect(coordinator.getMatch(unsupportedId)).toBeUndefined();
     expect(await repo.getMatch(unsupportedId)).toBeNull();
+  });
+
+  it('rejects recovery of an unsupported persisted gameId in restoreMatch without falling back to XO', async () => {
+    const repo = new InMemoryMatchRepository();
+    const coordinator = new MultiGameMatchCoordinator(repo);
+    const badMatchId = '30000000-0000-4000-8000-000000000099';
+    const unsupportedGameId = '99999999-9999-4999-8999-999999999999';
+
+    await repo.createMatchWithInitialSnapshot(
+      {
+        id: badMatchId,
+        roomId: '40000000-0000-4000-8000-000000000099',
+        gameId: unsupportedGameId,
+        rulesetVersion: 'v1',
+        stateVersion: 0,
+      },
+      { matchId: badMatchId, stateVersion: 0, status: 'IN_PROGRESS', players }
+    );
+
+    const xoReduceSpy = vi.spyOn(xoEngine, 'reduce');
+    const xoPublicSpy = vi.spyOn(xoEngine, 'getPublicState');
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const restored = await coordinator.restoreMatch(badMatchId);
+      expect(restored).toBeNull();
+      expect(coordinator.getMatch(badMatchId)).toBeUndefined();
+      expect(xoReduceSpy).not.toHaveBeenCalled();
+      expect(xoPublicSpy).not.toHaveBeenCalled();
+      expect(errorSpy).toHaveBeenCalled();
+    } finally {
+      xoReduceSpy.mockRestore();
+      xoPublicSpy.mockRestore();
+      errorSpy.mockRestore();
+    }
   });
 
   describe('Socket.IO Ready-Check Fail-Closed Behavior', () => {

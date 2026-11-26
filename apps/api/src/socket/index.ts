@@ -1,5 +1,6 @@
 import type { Server as HttpServer } from 'node:http';
 import { Server as SocketIOServer, type Socket } from 'socket.io';
+import type { Redis } from 'ioredis';
 import jwt from 'jsonwebtoken';
 import { loadEnv } from '@moxy-play/config';
 import type {
@@ -8,8 +9,12 @@ import type {
   IPlayerRepository,
   IRoomRepository,
   IMatchRepository,
+  IMatchTimerScheduler,
+  MatchTimeoutPubSubEvent,
+  PlayerRef,
+  GameOutcome,
 } from '@moxy-play/shared';
-import { resolveCanonicalGame } from '@moxy-play/shared';
+import { resolveCanonicalGame, MATCH_EVENTS_CHANNEL } from '@moxy-play/shared';
 import {
   joinRoomSchema,
   leaveRoomSchema,
@@ -50,6 +55,58 @@ export interface SetupSocketOptions {
   matchmakingService?: IMatchmakingService;
   presenceService?: IPresenceService;
   multiGameCoordinator?: MultiGameMatchCoordinator;
+  timerScheduler?: IMatchTimerScheduler;
+  matchEventSubscriber?: Redis;
+}
+
+function broadcastMatchStateAndCompletion(
+  io: SocketIOServer<
+    ClientToServerEvents,
+    ServerToClientEvents,
+    Record<string, never>,
+    AuthenticatedSocketData
+  >,
+  multiGameCoordinator: MultiGameMatchCoordinator,
+  matchId: string,
+  players: readonly PlayerRef[],
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  state: any,
+  outcome?: GameOutcome | null
+): void {
+  // Deliver spectator-masked state to shared room channel
+  const spectatorState = multiGameCoordinator.getPublicState(matchId, '__spectator__');
+  io.to(`room:${matchId}`).emit('game:state_updated', {
+    matchId,
+    stateVersion: state.stateVersion,
+    publicState: spectatorState,
+  });
+
+  // Deliver individualized player projections to user private channels
+  for (const p of players) {
+    const playerMaskedState = multiGameCoordinator.getPublicState(matchId, p.id);
+    io.to(`user:${p.id}`).emit('game:state_updated', {
+      matchId,
+      stateVersion: state.stateVersion,
+      publicState: playerMaskedState,
+    });
+  }
+
+  if (state.status === 'COMPLETED') {
+    const spectatorFinal = multiGameCoordinator.getPublicState(matchId, '__spectator__');
+    io.to(`room:${matchId}`).emit('game:completed', {
+      matchId,
+      result: outcome || state.outcome,
+      finalState: spectatorFinal,
+    });
+    for (const p of players) {
+      const playerMaskedState = multiGameCoordinator.getPublicState(matchId, p.id);
+      io.to(`user:${p.id}`).emit('game:completed', {
+        matchId,
+        result: outcome || state.outcome,
+        finalState: playerMaskedState,
+      });
+    }
+  }
 }
 
 export function createSocketAuthMiddleware(
@@ -171,7 +228,8 @@ export function setupSocketIO(
   const matchmakingService = options.matchmakingService;
   const presenceService = options.presenceService || new InMemoryPresenceService();
   const multiGameCoordinator =
-    options.multiGameCoordinator || new MultiGameMatchCoordinator(matchRepo);
+    options.multiGameCoordinator ||
+    new MultiGameMatchCoordinator(matchRepo, options.timerScheduler);
 
   // Harden CORS: forbid wildcard in production
   const origins = corsOrigin === '*' ? false : corsOrigin.split(',').map((o) => o.trim());
@@ -203,6 +261,34 @@ export function setupSocketIO(
           matchId: session.matchId,
           reason: 'TIMEOUT',
         });
+      }
+    });
+  }
+
+  // Subscribe to worker-executed match timeout notifications over Redis pub/sub
+  if (options.matchEventSubscriber) {
+    options.matchEventSubscriber.subscribe(MATCH_EVENTS_CHANNEL).catch((err) => {
+      console.error('Failed to subscribe to match events channel:', err);
+    });
+    options.matchEventSubscriber.on('message', async (channel, message) => {
+      if (channel !== MATCH_EVENTS_CHANNEL) return;
+      try {
+        const parsed = JSON.parse(message) as MatchTimeoutPubSubEvent;
+        if (parsed.type === 'TIMEOUT_APPLIED' && parsed.matchId) {
+          const reloaded = await multiGameCoordinator.reloadMatchFromRepository(parsed.matchId);
+          if (reloaded) {
+            broadcastMatchStateAndCompletion(
+              io,
+              multiGameCoordinator,
+              parsed.matchId,
+              reloaded.players,
+              reloaded.state,
+              parsed.outcome ?? reloaded.state.outcome
+            );
+          }
+        }
+      } catch (err) {
+        console.error('Error handling match pub/sub event:', err);
       }
     });
   }
@@ -835,52 +921,14 @@ export function setupSocketIO(
               newVersion: actionResult.state.stateVersion,
             });
 
-            // Deliver spectator-masked state to shared room channel
-            const spectatorState = multiGameCoordinator.getPublicState(
+            broadcastMatchStateAndCompletion(
+              io,
+              multiGameCoordinator,
               parseResult.data.matchId,
-              '__spectator__'
+              multiMatch.players,
+              actionResult.state,
+              actionResult.outcome
             );
-            io.to(`room:${parseResult.data.matchId}`).emit('game:state_updated', {
-              matchId: parseResult.data.matchId,
-              stateVersion: actionResult.state.stateVersion,
-              publicState: spectatorState,
-            });
-
-            // Deliver individualized player projections to user private channels
-            for (const p of multiMatch.players) {
-              const playerMaskedState = multiGameCoordinator.getPublicState(
-                parseResult.data.matchId,
-                p.id
-              );
-              io.to(`user:${p.id}`).emit('game:state_updated', {
-                matchId: parseResult.data.matchId,
-                stateVersion: actionResult.state.stateVersion,
-                publicState: playerMaskedState,
-              });
-            }
-
-            if (actionResult.state.status === 'COMPLETED') {
-              const spectatorFinal = multiGameCoordinator.getPublicState(
-                parseResult.data.matchId,
-                '__spectator__'
-              );
-              io.to(`room:${parseResult.data.matchId}`).emit('game:completed', {
-                matchId: parseResult.data.matchId,
-                result: actionResult.outcome || actionResult.state.outcome,
-                finalState: spectatorFinal,
-              });
-              for (const p of multiMatch.players) {
-                const playerMaskedState = multiGameCoordinator.getPublicState(
-                  parseResult.data.matchId,
-                  p.id
-                );
-                io.to(`user:${p.id}`).emit('game:completed', {
-                  matchId: parseResult.data.matchId,
-                  result: actionResult.outcome || actionResult.state.outcome,
-                  finalState: playerMaskedState,
-                });
-              }
-            }
             return;
           }
 

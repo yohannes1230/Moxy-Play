@@ -1,19 +1,46 @@
+import { Redis } from 'ioredis';
 import { loadEnv } from '@moxy-play/config';
-import { createTimerWorker, type TimerJobData } from './queues/timers.js';
+import {
+  PostgresMatchRepository,
+  InMemoryMatchRepository,
+  MATCH_EVENTS_CHANNEL,
+} from '@moxy-play/shared';
+import {
+  createTimerQueue,
+  createTimerWorker,
+  createMatchTimeoutHandler,
+  BullMQWorkerTimerScheduler,
+} from './queues/timers.js';
 import { createReadyCheckWorker } from './queues/readyCheck.js';
 
 async function main() {
   const env = loadEnv();
   console.log(`Starting Moxy Play BullMQ worker on environment: ${env.NODE_ENV}...`);
 
-  const timerWorker = createTimerWorker(async (jobData: TimerJobData) => {
-    console.log(
-      `[TimerWorker] Processing timer expiration for match=${jobData.matchId}, deadlineId=${jobData.deadlineId}`
-    );
+  if (env.NODE_ENV === 'production' && !env.DATABASE_URL) {
+    throw new Error('PRODUCTION_DATABASE_REQUIRED: DATABASE_URL must be configured in production');
+  }
+
+  const matchRepo = env.DATABASE_URL
+    ? new PostgresMatchRepository(env.DATABASE_URL)
+    : new InMemoryMatchRepository();
+
+  const redisPub = new Redis(env.REDIS_URL, { maxRetriesPerRequest: null });
+  const timerQueue = createTimerQueue(env.REDIS_URL);
+  const timerScheduler = new BullMQWorkerTimerScheduler(timerQueue);
+
+  const handleMatchTimeout = createMatchTimeoutHandler({
+    matchRepo,
+    timerScheduler,
+    onTimeoutApplied: async (event) => {
+      await redisPub.publish(MATCH_EVENTS_CHANNEL, JSON.stringify(event));
+    },
   });
 
+  const timerWorker = createTimerWorker(handleMatchTimeout, env.REDIS_URL);
+
   timerWorker.on('completed', (job) => {
-    console.log(`[TimerWorker] Job ${job.id} acknowledged`);
+    console.log(`[TimerWorker] Job ${job.id} completed`);
   });
 
   timerWorker.on('failed', (job, err) => {
@@ -36,7 +63,13 @@ async function main() {
 
   const shutdown = async () => {
     console.log('Shutting down BullMQ workers...');
-    await Promise.all([timerWorker.close(), readyCheckWorker.close()]);
+    await Promise.all([
+      timerWorker.close(),
+      readyCheckWorker.close(),
+      timerQueue.close(),
+      redisPub.quit().catch(() => {}),
+      matchRepo instanceof PostgresMatchRepository ? matchRepo.close() : Promise.resolve(),
+    ]);
     process.exit(0);
   };
 

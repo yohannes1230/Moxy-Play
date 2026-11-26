@@ -79,6 +79,30 @@ export interface DeadlineSpec {
   readonly policy: 'AUTO_PASS' | 'FORFEIT' | 'RESOLVE_DEFAULT' | 'END_MATCH';
 }
 
+export interface MatchTimerScheduleInput {
+  readonly matchId: string;
+  readonly deadlineId: string;
+  readonly turnVersion: number;
+  readonly deadlineAtMs: number;
+  readonly targetPlayerId?: string;
+  readonly policy: 'AUTO_PASS' | 'FORFEIT' | 'RESOLVE_DEFAULT' | 'END_MATCH';
+}
+
+export interface IMatchTimerScheduler {
+  scheduleTimer(input: MatchTimerScheduleInput): Promise<void>;
+  cancelTimer(matchId: string, deadlineId: string, turnVersion: number): Promise<void>;
+}
+
+export const MATCH_EVENTS_CHANNEL = 'moxy:match:events' as const;
+
+export interface MatchTimeoutPubSubEvent {
+  readonly type: 'TIMEOUT_APPLIED';
+  readonly matchId: string;
+  readonly stateVersion: number;
+  readonly status: 'IN_PROGRESS' | 'COMPLETED' | 'ABANDONED' | 'DISPUTED';
+  readonly outcome: GameOutcome | null;
+}
+
 export interface StandardErrorResponse {
   readonly error: {
     readonly code: string;
