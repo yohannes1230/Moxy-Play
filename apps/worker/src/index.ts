@@ -49,12 +49,24 @@ async function main() {
     1000,
     Number(process.env.RECONCILE_INTERVAL_MS || 30_000) || 30_000
   );
+  const reconcileBatchSize = Math.max(1, Number(process.env.RECONCILE_BATCH_SIZE || 100) || 100);
+  const reconcileBudgetMs = Math.max(
+    100,
+    Number(process.env.RECONCILE_BUDGET_MS || 15_000) || 15_000
+  );
   const reconciler = env.DATABASE_URL
     ? new PeriodicDeadlineReconciler({
         matchRepo,
         timerScheduler,
         intervalMs: reconcileIntervalMs,
+        batchSize: reconcileBatchSize,
+        budgetMs: reconcileBudgetMs,
         runOnStart: true,
+        onMatchDisputed: async (event) => {
+          await redisPub.publish(MATCH_EVENTS_CHANNEL, JSON.stringify(event)).catch((err) => {
+            console.error('[TimerWorker:PubSubError] Failed to publish MATCH_DISPUTED:', err);
+          });
+        },
       })
     : null;
   reconciler?.start();

@@ -1,4 +1,4 @@
-import { eq, and, asc, desc, inArray } from 'drizzle-orm';
+import { eq, and, asc, desc, gt, inArray, or, sql } from 'drizzle-orm';
 import postgres from 'postgres';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
@@ -191,6 +191,14 @@ export interface TerminalCompletionInput {
   finalSnapshotState: unknown;
 }
 
+export interface MatchDisputeDetails {
+  reason: string;
+  errorCode?: string;
+  deadlineId?: string;
+  turnVersion?: number;
+  message?: string;
+}
+
 export interface IMatchRepository {
   createMatch(input: CreateMatchInput): Promise<MatchRecord>;
   createMatchWithInitialSnapshot(
@@ -198,13 +206,16 @@ export interface IMatchRepository {
     initialState: unknown
   ): Promise<MatchRecord>;
   getMatch(id: string): Promise<MatchRecord | null>;
-  listActiveMatches(limit?: number): Promise<MatchRecord[]>;
+  listActiveMatches(
+    limit?: number,
+    options?: { afterStartedAt?: Date; afterId?: string }
+  ): Promise<MatchRecord[]>;
   recordEvent(input: RecordEventInput): Promise<GameEventRecord>;
   recordTerminalEvent(
     input: RecordEventInput,
     completion: TerminalCompletionInput
   ): Promise<GameEventRecord>;
-  getEvents(matchId: string): Promise<GameEventRecord[]>;
+  getEvents(matchId: string, afterSequence?: number): Promise<GameEventRecord[]>;
   saveSnapshot(matchId: string, stateVersion: number, stateJson: unknown): Promise<void>;
   getLatestSnapshot(matchId: string): Promise<MatchSnapshotRecord | null>;
   updateMatchStatus(
@@ -214,6 +225,7 @@ export interface IMatchRepository {
     result?: unknown
   ): Promise<void>;
   markActivationFailed?(id: string, errorMessage: string): Promise<boolean>;
+  markMatchDisputed?(id: string, details: MatchDisputeDetails): Promise<boolean>;
   cleanupOrphanedFailedActivations?(): Promise<number>;
   updateDeadline(id: string, deadlineAt: Date | null): Promise<void>;
 }
@@ -325,12 +337,30 @@ export class PostgresMatchRepository implements IMatchRepository {
     return (row as MatchRecord) || null;
   }
 
-  public async listActiveMatches(limit = 500): Promise<MatchRecord[]> {
+  public async listActiveMatches(
+    limit = 500,
+    options?: { afterStartedAt?: Date; afterId?: string }
+  ): Promise<MatchRecord[]> {
+    const cursorFilter =
+      options?.afterStartedAt && options?.afterId
+        ? or(
+            gt(schema.matches.startedAt, options.afterStartedAt),
+            and(
+              eq(schema.matches.startedAt, options.afterStartedAt),
+              gt(schema.matches.id, options.afterId)
+            )
+          )
+        : undefined;
+
+    const whereClause = cursorFilter
+      ? and(eq(schema.matches.status, 'IN_PROGRESS'), cursorFilter)
+      : eq(schema.matches.status, 'IN_PROGRESS');
+
     const rows = await this.db
       .select()
       .from(schema.matches)
-      .where(eq(schema.matches.status, 'IN_PROGRESS'))
-      .orderBy(asc(schema.matches.startedAt))
+      .where(whereClause)
+      .orderBy(asc(schema.matches.startedAt), asc(schema.matches.id))
       .limit(limit);
 
     return rows as MatchRecord[];
@@ -458,11 +488,19 @@ export class PostgresMatchRepository implements IMatchRepository {
     });
   }
 
-  public async getEvents(matchId: string): Promise<GameEventRecord[]> {
+  public async getEvents(matchId: string, afterSequence?: number): Promise<GameEventRecord[]> {
+    const whereClause =
+      typeof afterSequence === 'number'
+        ? and(
+            eq(schema.gameEvents.matchId, matchId),
+            gt(schema.gameEvents.sequenceNumber, afterSequence)
+          )
+        : eq(schema.gameEvents.matchId, matchId);
+
     const rows = await this.db
       .select()
       .from(schema.gameEvents)
-      .where(eq(schema.gameEvents.matchId, matchId))
+      .where(whereClause)
       .orderBy(asc(schema.gameEvents.sequenceNumber));
 
     return rows as GameEventRecord[];
@@ -556,17 +594,29 @@ export class PostgresMatchRepository implements IMatchRepository {
     });
   }
 
+  public async markMatchDisputed(id: string, details: MatchDisputeDetails): Promise<boolean> {
+    const updated = await this.db
+      .update(schema.matches)
+      .set({
+        status: 'DISPUTED',
+        activeDeadlineAt: null,
+        endedAt: new Date(),
+        result: {
+          reason: details.reason,
+          ...(details.errorCode ? { errorCode: details.errorCode } : {}),
+          ...(details.deadlineId ? { deadlineId: details.deadlineId } : {}),
+          ...(typeof details.turnVersion === 'number' ? { turnVersion: details.turnVersion } : {}),
+          ...(details.message ? { message: details.message } : {}),
+          disputedAtMs: Date.now(),
+        },
+      })
+      .where(and(eq(schema.matches.id, id), eq(schema.matches.status, 'IN_PROGRESS')))
+      .returning({ id: schema.matches.id });
+
+    return Array.isArray(updated) && updated.length === 1;
+  }
+
   public async cleanupOrphanedFailedActivations(): Promise<number> {
-    const cancelledRooms = await this.db
-      .select({ id: schema.rooms.id })
-      .from(schema.rooms)
-      .where(inArray(schema.rooms.status, ['CANCELLED', 'EXPIRED']));
-
-    if (!Array.isArray(cancelledRooms) || cancelledRooms.length === 0) {
-      return 0;
-    }
-
-    const cancelledRoomIds = cancelledRooms.map((r: { id: string }) => r.id);
     const updated = await this.db
       .update(schema.matches)
       .set({
@@ -582,7 +632,11 @@ export class PostgresMatchRepository implements IMatchRepository {
         and(
           eq(schema.matches.status, 'IN_PROGRESS'),
           eq(schema.matches.stateVersion, 0),
-          inArray(schema.matches.roomId, cancelledRoomIds)
+          sql`EXISTS (
+            SELECT 1 FROM ${schema.rooms} r
+            WHERE r.id = ${schema.matches.roomId}
+              AND r.status IN ('CANCELLED', 'EXPIRED')
+          )`
         )
       )
       .returning({ id: schema.matches.id });
@@ -765,10 +819,14 @@ export class InMemoryMatchRepository implements IMatchRepository {
     return eventRecord;
   }
 
-  public async getEvents(matchId: string): Promise<GameEventRecord[]> {
-    return [...(this.events.get(matchId) || [])].sort(
+  public async getEvents(matchId: string, afterSequence?: number): Promise<GameEventRecord[]> {
+    const all = [...(this.events.get(matchId) || [])].sort(
       (a, b) => a.sequenceNumber - b.sequenceNumber
     );
+    if (typeof afterSequence === 'number') {
+      return all.filter((e) => e.sequenceNumber > afterSequence);
+    }
+    return all;
   }
 
   public async saveSnapshot(
@@ -824,6 +882,25 @@ export class InMemoryMatchRepository implements IMatchRepository {
       reason: 'INITIAL_TIMER_SCHEDULING_FAILED',
       error: errorMessage,
       failedAtMs: Date.now(),
+    };
+    return true;
+  }
+
+  public async markMatchDisputed(id: string, details: MatchDisputeDetails): Promise<boolean> {
+    const match = this.matches.get(id);
+    if (!match || match.status !== 'IN_PROGRESS') {
+      return false;
+    }
+    match.status = 'DISPUTED';
+    match.activeDeadlineAt = null;
+    match.endedAt = new Date();
+    match.result = {
+      reason: details.reason,
+      ...(details.errorCode ? { errorCode: details.errorCode } : {}),
+      ...(details.deadlineId ? { deadlineId: details.deadlineId } : {}),
+      ...(typeof details.turnVersion === 'number' ? { turnVersion: details.turnVersion } : {}),
+      ...(details.message ? { message: details.message } : {}),
+      disputedAtMs: Date.now(),
     };
     return true;
   }

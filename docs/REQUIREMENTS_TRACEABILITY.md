@@ -1,9 +1,9 @@
 # MOXY PLAY — REQUIREMENTS TRACEABILITY MATRIX
 
 **Document Reference:** `docs/REQUIREMENTS_TRACEABILITY.md`  
-**Current Version:** 2.5  
+**Current Version:** 2.6  
 **Last Updated:** 27 November 2026  
-**Status:** Stage 7 Lifecycle & Deadline Recovery Hardening Implemented & Verified Locally (360/360 Tests on PG 16.15 & Redis 7.4.12; Pending Independent Review)
+**Status:** Consolidated Stage 7 Hardening Implemented & Verified Locally (369/369 Tests, 0 Skipped on PG 16.15 & Redis 7.4.12; Pending Independent Review)
 
 ---
 
@@ -80,3 +80,6 @@ Every architectural and functional requirement is assigned a unique identifier, 
 | **LIFECYCLE-002**   | Lifecycle   | Explicit `FAILED_ACTIVATION` match status, atomic room cancellation, PG outage cleanup recovery, and timeout blocking on failed activations      | Spec v1.4 §10.6A, §11.1   |    P0    | `packages/shared/drizzle/0006_match_failed_activation_status.sql`, `matches.ts`, `coordinator.ts` | `apps/api/src/socket/bullmqReliability.integration.test.ts` (PG outage cleanup & timeout block verified)  | `VERIFIED` |
 | **RECONCILE-002**   | Timers      | Periodic `PeriodicDeadlineReconciler` (`RECONCILE_INTERVAL_MS=30000`) with non-overlap guard, outage resilience, and clean worker shutdown       | Spec v1.4 §10.4, §11.1    |    P0    | `apps/worker/src/queues/timers.ts`, `apps/worker/src/index.ts`                                    | `apps/worker/src/queues/periodicReconciler.integration.test.ts` (2 tests live on PG 16.15 & Redis 7.4.12) | `VERIFIED` |
 | **RETRY-002**       | Timers      | Deterministic `REDUCER_ERROR` classified as `permanent: true` -> BullMQ `UnrecoverableError` on attempt 1 (diagnosable in failed set)            | Spec v1.4 §10.2, §10.4    |    P1    | `packages/game-engine/src/coordinator.ts`, `apps/worker/src/queues/timers.ts`                     | `apps/api/src/socket/bullmqReliability.integration.test.ts` (`REDUCER_ERROR` fails in 1 attempt)          | `VERIFIED` |
+| **AUTH-003**        | Auth        | Single-use rotating refresh tokens (`POST /auth/refresh`, `/logout`), replay detection revoking token family, and active-match socket recovery   | Spec v1.4 §9.2, §12.2     |    P0    | `apps/api/src/routes/auth.ts`, `packages/shared/src/db/authSessions.ts`                           | `apps/api/src/routes/authAndRoomsSecurity.test.ts` (rotation, replay detection, logout, reconnect)        | `VERIFIED` |
+| **ROOM-003**        | Security    | Private-room visibility/join authorization (`roomCode`/`inviteToken` required) and salted `scrypt` room password validation                      | Spec v1.4 §6.5, §11.1     |    P0    | `apps/api/src/routes/rooms.ts`, `packages/shared/src/db/rooms.ts`                                 | `apps/api/src/routes/authAndRoomsSecurity.test.ts` (host, invited, password, outsider rejection)          | `VERIFIED` |
+| **MP-001**          | Timers      | Multi-process worker state refresh in `applyTimeout`, 70k-safe `EXISTS` cleanup, `DISPUTED` failed-job recovery, & incremental reconciliation    | Spec v1.4 §10.4, §11.1    |    P0    | `packages/game-engine/src/coordinator.ts`, `packages/shared/src/db/matches.ts`                    | `apps/api/src/socket/consolidatedStage7.integration.test.ts` (multi-process, 70k, failed-job, Lua)        | `VERIFIED` |

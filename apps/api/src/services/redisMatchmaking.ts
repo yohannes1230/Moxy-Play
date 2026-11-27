@@ -13,6 +13,7 @@ export class RedisMatchmakingService implements IMatchmakingService {
   private readonly redis: Redis;
   private readonly ownsClient: boolean;
   private readonly timers = new Map<string, NodeJS.Timeout>();
+  private closed = false;
   private timeoutHandler?: (session: ReadyCheckSession, requeuedPlayers: string[]) => void;
 
   constructor(redisOrUrl: Redis | string) {
@@ -124,7 +125,12 @@ export class RedisMatchmakingService implements IMatchmakingService {
 
     // 6. Schedule authoritative 5-second deadline
     const timer = setTimeout(async () => {
-      await this.resolveExpiredCheck(matchId);
+      if (this.closed) return;
+      try {
+        await this.resolveExpiredCheck(matchId);
+      } catch {
+        // Ignore errors if Redis connection closed during shutdown
+      }
     }, READY_CHECK_DURATION_MS);
     this.timers.set(matchId, timer);
 
@@ -177,54 +183,84 @@ export class RedisMatchmakingService implements IMatchmakingService {
     const { matchId, userId } = params;
     const sessionKey = `mm:session:${matchId}`;
 
-    const raw = await this.redis.get(sessionKey);
-    if (!raw) {
+    const confirmScript = `
+      local sessionKey = KEYS[1]
+      local targetUserId = ARGV[1]
+      local raw = redis.call('GET', sessionKey)
+      if not raw then
+        return cjson.encode({ err = 'READY_CHECK_NOT_FOUND' })
+      end
+
+      local session = cjson.decode(raw)
+      if session.status ~= 'PENDING' then
+        return cjson.encode({ err = 'INVALID_STATE', session = session })
+      end
+
+      local found = false
+      local allReady = true
+      for _, p in ipairs(session.players) do
+        if p.userId == targetUserId then
+          found = true
+          p.confirmed = true
+        end
+        if not p.confirmed then
+          allReady = false
+        end
+      end
+
+      if not found then
+        return cjson.encode({ err = 'NOT_PARTICIPANT' })
+      end
+
+      if allReady then
+        session.status = 'CONFIRMED'
+        redis.call('SET', sessionKey, cjson.encode(session), 'EX', 60)
+        for _, p in ipairs(session.players) do
+          redis.call('DEL', 'mm:player:' .. p.userId)
+        end
+      else
+        redis.call('SET', sessionKey, cjson.encode(session), 'EX', 60)
+      end
+
+      return cjson.encode({ ok = true, allReady = allReady, session = session })
+    `;
+
+    const resRaw = (await this.redis.eval(confirmScript, 1, sessionKey, userId)) as string;
+    const parsed = JSON.parse(resRaw) as {
+      ok?: boolean;
+      allReady?: boolean;
+      session?: ReadyCheckSession;
+      err?: string;
+    };
+
+    if (parsed.err === 'READY_CHECK_NOT_FOUND') {
       return {
         allReady: false,
         error: 'READY_CHECK_NOT_FOUND: Ready-check session expired or invalid',
       };
     }
-
-    const session: ReadyCheckSession = JSON.parse(raw);
-    if (session.status !== 'PENDING') {
+    if (parsed.err === 'INVALID_STATE' && parsed.session) {
       return {
-        session,
-        allReady: session.status === 'CONFIRMED',
-        error: `INVALID_STATE: Ready check is in ${session.status} state`,
+        session: parsed.session,
+        allReady: parsed.session.status === 'CONFIRMED',
+        error: `INVALID_STATE: Ready check is in ${parsed.session.status} state`,
       };
     }
-
-    const player = session.players.find((p) => p.userId === userId);
-    if (!player) {
+    if (parsed.err === 'NOT_PARTICIPANT') {
       return { allReady: false, error: 'NOT_PARTICIPANT: User is not part of this ready check' };
     }
 
-    // Idempotent: if already confirmed, proceed
-    player.confirmed = true;
-
-    const allReady = session.players.every((p) => p.confirmed);
-    if (allReady) {
-      session.status = 'CONFIRMED';
-      // Clear deadline timer
+    if (parsed.allReady) {
       const timer = this.timers.get(matchId);
       if (timer) {
         clearTimeout(timer);
         this.timers.delete(matchId);
       }
-      // Release player locks
-      const multi = this.redis.multi();
-      multi.set(sessionKey, JSON.stringify(session), 'EX', 60);
-      for (const p of session.players) {
-        multi.del(`mm:player:${p.userId}`);
-      }
-      await multi.exec();
-    } else {
-      await this.redis.set(sessionKey, JSON.stringify(session), 'EX', 60);
     }
 
     return {
-      session,
-      allReady,
+      session: parsed.session,
+      allReady: Boolean(parsed.allReady),
     };
   }
 
@@ -236,9 +272,75 @@ export class RedisMatchmakingService implements IMatchmakingService {
   }> {
     const { matchId, userId } = params;
     const sessionKey = `mm:session:${matchId}`;
+    const joinedAtIso = new Date().toISOString();
 
-    const raw = await this.redis.get(sessionKey);
-    if (!raw) {
+    const declineScript = `
+      local sessionKey = KEYS[1]
+      local declinerId = ARGV[1]
+      local joinedAtIso = ARGV[2]
+      local raw = redis.call('GET', sessionKey)
+      if not raw then
+        return cjson.encode({ err = 'READY_CHECK_NOT_FOUND' })
+      end
+
+      local session = cjson.decode(raw)
+      if session.status ~= 'PENDING' then
+        return cjson.encode({
+          ok = true,
+          alreadyResolved = true,
+          cancelled = (session.status == 'CANCELLED'),
+          session = session,
+          requeued = {}
+        })
+      end
+
+      session.status = 'CANCELLED'
+      session.cancelReason = 'DECLINED'
+      session.declinedByUserId = declinerId
+      redis.call('SET', sessionKey, cjson.encode(session), 'EX', 60)
+      redis.call('DEL', 'mm:player:' .. declinerId)
+
+      local queueKey = 'mm:queue:' .. session.gameSlug
+      local requeued = {}
+      for _, p in ipairs(session.players) do
+        if p.userId ~= declinerId then
+          table.insert(requeued, p.userId)
+          local playerObj = cjson.encode({
+            userId = p.userId,
+            displayName = p.displayName,
+            gameSlug = session.gameSlug,
+            joinedAt = joinedAtIso
+          })
+          redis.call('LPUSH', queueKey, playerObj)
+          redis.call('SET', 'mm:player:' .. p.userId, 'queue:' .. session.gameSlug, 'EX', 3600)
+        end
+      end
+
+      return cjson.encode({
+        ok = true,
+        alreadyResolved = false,
+        cancelled = true,
+        session = session,
+        requeued = requeued
+      })
+    `;
+
+    const resRaw = (await this.redis.eval(
+      declineScript,
+      1,
+      sessionKey,
+      userId,
+      joinedAtIso
+    )) as string;
+    const parsed = JSON.parse(resRaw) as {
+      err?: string;
+      alreadyResolved?: boolean;
+      cancelled?: boolean;
+      session?: ReadyCheckSession;
+      requeued?: string[];
+    };
+
+    if (parsed.err === 'READY_CHECK_NOT_FOUND') {
       return {
         cancelled: false,
         requeuedPlayers: [],
@@ -246,14 +348,72 @@ export class RedisMatchmakingService implements IMatchmakingService {
       };
     }
 
-    const session: ReadyCheckSession = JSON.parse(raw);
-    if (session.status !== 'PENDING') {
-      return {
-        session,
-        cancelled: session.status === 'CANCELLED',
-        requeuedPlayers: [],
-      };
+    if (!parsed.alreadyResolved) {
+      const timer = this.timers.get(matchId);
+      if (timer) {
+        clearTimeout(timer);
+        this.timers.delete(matchId);
+      }
     }
+
+    return {
+      session: parsed.session,
+      cancelled: Boolean(parsed.cancelled),
+      requeuedPlayers: Array.isArray(parsed.requeued) ? parsed.requeued : [],
+    };
+  }
+
+  public async resolveExpiredCheck(matchId: string): Promise<ReadyCheckSession | null> {
+    const sessionKey = `mm:session:${matchId}`;
+    const joinedAtIso = new Date().toISOString();
+
+    const expireScript = `
+      local sessionKey = KEYS[1]
+      local joinedAtIso = ARGV[1]
+      local raw = redis.call('GET', sessionKey)
+      if not raw then
+        return nil
+      end
+
+      local session = cjson.decode(raw)
+      if session.status ~= 'PENDING' then
+        return cjson.encode({ alreadyResolved = true, session = session, requeued = {} })
+      end
+
+      session.status = 'CANCELLED'
+      session.cancelReason = 'TIMEOUT'
+      redis.call('SET', sessionKey, cjson.encode(session), 'EX', 60)
+
+      local queueKey = 'mm:queue:' .. session.gameSlug
+      local requeued = {}
+      for _, p in ipairs(session.players) do
+        if p.confirmed then
+          table.insert(requeued, p.userId)
+          local playerObj = cjson.encode({
+            userId = p.userId,
+            displayName = p.displayName,
+            gameSlug = session.gameSlug,
+            joinedAt = joinedAtIso
+          })
+          redis.call('LPUSH', queueKey, playerObj)
+          redis.call('SET', 'mm:player:' .. p.userId, 'queue:' .. session.gameSlug, 'EX', 3600)
+        else
+          redis.call('DEL', 'mm:player:' .. p.userId)
+        end
+      end
+
+      return cjson.encode({ alreadyResolved = false, session = session, requeued = requeued })
+    `;
+
+    const resRaw = (await this.redis.eval(expireScript, 1, sessionKey, joinedAtIso)) as
+      string | null;
+    if (!resRaw) return null;
+
+    const parsed = JSON.parse(resRaw) as {
+      alreadyResolved: boolean;
+      session: ReadyCheckSession;
+      requeued?: string[];
+    };
 
     const timer = this.timers.get(matchId);
     if (timer) {
@@ -261,84 +421,17 @@ export class RedisMatchmakingService implements IMatchmakingService {
       this.timers.delete(matchId);
     }
 
-    session.status = 'CANCELLED';
-    session.cancelReason = 'DECLINED';
-    session.declinedByUserId = userId;
-
-    const requeued: string[] = [];
-    const queueKey = `mm:queue:${session.gameSlug}`;
-    const multi = this.redis.multi();
-    multi.set(sessionKey, JSON.stringify(session), 'EX', 60);
-    multi.del(`mm:player:${userId}`);
-
-    // Requeue other players who confirmed or were waiting
-    for (const p of session.players) {
-      if (p.userId !== userId) {
-        requeued.push(p.userId);
-        const playerObj: QueuedPlayer = {
-          userId: p.userId,
-          displayName: p.displayName,
-          gameSlug: session.gameSlug,
-          joinedAt: new Date(),
-        };
-        // Requeue at the front of FIFO queue
-        multi.lpush(queueKey, JSON.stringify(playerObj));
-        multi.set(`mm:player:${p.userId}`, `queue:${session.gameSlug}`, 'EX', 3600);
-      }
+    if (parsed.alreadyResolved) {
+      return parsed.session;
     }
 
-    await multi.exec();
-
-    return {
-      session,
-      cancelled: true,
-      requeuedPlayers: requeued,
-    };
-  }
-
-  public async resolveExpiredCheck(matchId: string): Promise<ReadyCheckSession | null> {
-    const sessionKey = `mm:session:${matchId}`;
-    const raw = await this.redis.get(sessionKey);
-    if (!raw) return null;
-
-    const session: ReadyCheckSession = JSON.parse(raw);
-    if (session.status !== 'PENDING') return session;
-
-    this.timers.delete(matchId);
-
-    session.status = 'CANCELLED';
-    session.cancelReason = 'TIMEOUT';
-
-    const requeued: string[] = [];
-    const queueKey = `mm:queue:${session.gameSlug}`;
-    const multi = this.redis.multi();
-    multi.set(sessionKey, JSON.stringify(session), 'EX', 60);
-
-    for (const p of session.players) {
-      if (p.confirmed) {
-        // Requeue players who confirmed before the deadline expired
-        requeued.push(p.userId);
-        const playerObj: QueuedPlayer = {
-          userId: p.userId,
-          displayName: p.displayName,
-          gameSlug: session.gameSlug,
-          joinedAt: new Date(),
-        };
-        multi.lpush(queueKey, JSON.stringify(playerObj));
-        multi.set(`mm:player:${p.userId}`, `queue:${session.gameSlug}`, 'EX', 3600);
-      } else {
-        // Unconfirmed players are released from matchmaking
-        multi.del(`mm:player:${p.userId}`);
-      }
-    }
-
-    await multi.exec();
+    const requeued = Array.isArray(parsed.requeued) ? parsed.requeued : [];
 
     if (this.timeoutHandler) {
-      this.timeoutHandler(session, requeued);
+      this.timeoutHandler(parsed.session, requeued);
     }
 
-    return session;
+    return parsed.session;
   }
 
   public async getQueueStatus(gameSlug: string): Promise<{
@@ -365,6 +458,7 @@ export class RedisMatchmakingService implements IMatchmakingService {
   }
 
   public async close(): Promise<void> {
+    this.closed = true;
     this.clear();
     if (this.ownsClient) {
       await this.redis.quit();

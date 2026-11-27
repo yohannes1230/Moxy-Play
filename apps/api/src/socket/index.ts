@@ -286,6 +286,20 @@ export function setupSocketIO(
               parsed.outcome ?? reloaded.state.outcome
             );
           }
+        } else if (parsed.type === 'MATCH_DISPUTED' && parsed.matchId) {
+          const reloaded = await multiGameCoordinator.reloadMatchFromRepository(parsed.matchId);
+          const payload = {
+            matchId: parsed.matchId,
+            actionId: '',
+            code: 'MATCH_DISPUTED',
+            message: 'Match paused for review due to a timer processing issue.',
+          };
+          io.to(`room:${parsed.matchId}`).emit('game:action_rejected', payload);
+          if (reloaded) {
+            for (const p of reloaded.players) {
+              io.to(`user:${p.id}`).emit('game:action_rejected', payload);
+            }
+          }
         }
       } catch (err) {
         console.error('Error handling match pub/sub event:', err);
@@ -396,11 +410,15 @@ export function setupSocketIO(
           return;
         }
 
-        // If player is not already in room, attempt joining
+        // If player is not already in room, enforce private-room/password authorization on join
         if (!room.players.some((p) => p.userId === user.userId)) {
           const joinResult = await roomRepo.joinRoom({
             roomId,
             userId: user.userId,
+            password: parseResult.data.password,
+            authorizedByInviteOrCode: Boolean(
+              parseResult.data.roomCode || parseResult.data.inviteToken
+            ),
           });
           if (!joinResult.success) {
             socket.emit('game:action_rejected', {
@@ -424,11 +442,12 @@ export function setupSocketIO(
           });
         }
       } catch (err) {
+        console.error('[Socket:room:join] Error processing room:join:', err);
         socket.emit('game:action_rejected', {
           matchId: '',
           actionId: '',
           code: 'SERVER_ERROR',
-          message: err instanceof Error ? err.message : 'Error processing room:join',
+          message: 'Error processing room:join',
         });
       }
     });
@@ -828,9 +847,20 @@ export function setupSocketIO(
       const { matchId } = parseResult.data;
 
       let multiMatch = multiGameCoordinator.getMatch(matchId);
-      if (!multiMatch && matchRepo) {
-        const restored = await multiGameCoordinator.restoreMatch(matchId);
-        if (restored) multiMatch = restored;
+      if (matchRepo) {
+        const dbMatch = await matchRepo.getMatch(matchId);
+        if (
+          dbMatch &&
+          (!multiMatch ||
+            dbMatch.stateVersion > multiMatch.state.stateVersion ||
+            dbMatch.status !== multiMatch.state.status)
+        ) {
+          const reloaded = await multiGameCoordinator.reloadMatchFromRepository(matchId);
+          if (reloaded) multiMatch = reloaded;
+        } else if (!multiMatch) {
+          const restored = await multiGameCoordinator.restoreMatch(matchId);
+          if (restored) multiMatch = restored;
+        }
       }
 
       if (multiMatch) {

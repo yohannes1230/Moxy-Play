@@ -23,6 +23,7 @@ export interface ChessState {
   readonly incrementMs: number;
   readonly lastMoveTimestampMs: number;
   readonly moveHistory: readonly ChessMoveRecord[];
+  readonly positionCounts?: Readonly<Record<string, number>>;
   readonly isCheck: boolean;
   readonly isCheckmate: boolean;
   readonly isStalemate: boolean;
@@ -73,6 +74,10 @@ export interface ChessPublicState {
 
 export const INITIAL_CHESS_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
 
+function chessPositionKey(fen: string): string {
+  return fen.split(' ').slice(0, 4).join(' ');
+}
+
 export class ChessEngine implements GameDefinition<ChessState, ChessAction, ChessPublicState> {
   public readonly id = 'chess';
   public readonly rulesetVersion = 'standard-fide-v1';
@@ -110,6 +115,7 @@ export class ChessEngine implements GameDefinition<ChessState, ChessAction, Ches
       incrementMs,
       lastMoveTimestampMs: serverTimestampMs,
       moveHistory: [],
+      positionCounts: { [chessPositionKey(INITIAL_CHESS_FEN)]: 1 },
       isCheck: false,
       isCheckmate: false,
       isStalemate: false,
@@ -271,12 +277,17 @@ export class ChessEngine implements GameDefinition<ChessState, ChessAction, Ches
       };
 
       const nextFen = chess.fen();
+      const posKey = chessPositionKey(nextFen);
+      const nextPositionCounts: Record<string, number> = {
+        ...(state.positionCounts || { [chessPositionKey(state.fen)]: 1 }),
+        [posKey]: (state.positionCounts?.[posKey] ?? 0) + 1,
+      };
       const isCheck = chess.inCheck();
       const isCheckmate = chess.isCheckmate();
       const isStalemate = chess.isStalemate();
-      const isThreefold = chess.isThreefoldRepetition();
+      const isThreefold = nextPositionCounts[posKey]! >= 3 || chess.isThreefoldRepetition();
       const isInsufficient = chess.isInsufficientMaterial();
-      const isDraw = chess.isDraw();
+      const isDraw = chess.isDraw() || isThreefold;
 
       let drawReason:
         'STALEMATE' | 'INSUFFICIENT_MATERIAL' | 'THREEFOLD_REPETITION' | 'FIFTY_MOVES' | null =
@@ -313,6 +324,7 @@ export class ChessEngine implements GameDefinition<ChessState, ChessAction, Ches
           clocks: nextClocks,
           lastMoveTimestampMs: now,
           moveHistory: nextHistory,
+          positionCounts: nextPositionCounts,
           isCheck,
           isCheckmate: true,
           isDraw: false,
@@ -337,6 +349,7 @@ export class ChessEngine implements GameDefinition<ChessState, ChessAction, Ches
           clocks: nextClocks,
           lastMoveTimestampMs: now,
           moveHistory: nextHistory,
+          positionCounts: nextPositionCounts,
           isCheck,
           isCheckmate: false,
           isStalemate,
@@ -360,6 +373,7 @@ export class ChessEngine implements GameDefinition<ChessState, ChessAction, Ches
         clocks: nextClocks,
         lastMoveTimestampMs: now,
         moveHistory: nextHistory,
+        positionCounts: nextPositionCounts,
         isCheck,
         isCheckmate: false,
         isStalemate: false,

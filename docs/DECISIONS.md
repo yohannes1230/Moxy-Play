@@ -412,6 +412,22 @@
 
 ---
 
+### ADR-037: Consolidated Stage 7 Multi-Process State, Scalable Cleanup, Failed-Job Dispute, Incremental Reconciliation & Auth/Room/Redis Hardening
+
+- **Status:** ACCEPTED & IMPLEMENTED
+- **Date:** 2026-11-27
+- **Context:** Consolidated independent Stage 7 review identified multi-process worker cache staleness (`applyTimeout`), `IN (...)` bind-parameter scaling limits in `cleanupOrphanedFailedActivations`, blocked deterministic BullMQ `jobId`s on failed jobs, full-history event replay during reconciliation, missing session refresh/revocation (`P0-2`), unenforced private-room passwords/authorization (`P0-3`), stale-cache `match:resync` (`P0-4`), non-atomic Redis ready-check mutations (`P0-5`), Trivia/Chess P1 defects, and CI live-service parity gaps.
+- **Decision:**
+  1. `MultiGameMatchCoordinator.applyTimeout()` checks `matchRepo.getMatch(matchId)` and reloads via `reloadMatchFromRepository()` whenever cached state is missing or behind DB, without wiping healthy cache entries.
+  2. `PostgresMatchRepository.cleanupOrphanedFailedActivations()` uses a single set-based SQL `EXISTS` predicate (validated across 70,000+ cancelled/expired rooms).
+  3. `IMatchTimerScheduler` exposes `getTimerJobState()` / `getFailedTimerInfo()`; `scheduleTimer()` rejects `FAILED_TIMER_JOB_EXISTS` rather than silently succeeding; `reconcileMissingDeadlines()` transitions permanently failed timeout jobs to `DISPUTED` via `markMatchDisputed()` and emits `MATCH_DISPUTED` player notifications.
+  4. `reconcileMissingDeadlines()` uses `getEvents(matchId, afterSequence)`, cursor-paginated `listActiveMatches()`, lightweight `getTimerJobState` fast-path checks, and configurable `batchSize` / `budgetMs`.
+  5. Added migration `0007_private_rooms_and_auth_sessions.sql` (`auth_sessions` rotating SHA-256 refresh tokens with replay-family revocation + `rooms.password_hash` salted `scrypt`), private-room authorization on REST & Socket.IO, authoritative `match:resync` reload, and atomic Redis Lua scripts in `RedisMatchmakingService`.
+  6. Fixed Trivia seeded question selection, $O(1)$ Chess threefold repetition (`positionCounts`), terminal match cache eviction, and `.github/workflows/ci.yml` live PG16/Redis 7 parity.
+- **Specification Reference:** Spec v1.4 §6.5, §9.2, §10.2, §10.4, §10.6A, §10.7, §11.1, §12.2
+
+---
+
 ## 2. Proposed Architectural Enhancements (Pending Staged Approval)
 
 _The following items are proposals for future phases. They are NOT active requirements for the MVP launch._

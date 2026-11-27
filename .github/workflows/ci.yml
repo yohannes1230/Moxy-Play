@@ -62,14 +62,19 @@ jobs:
       - name: Run TypeScript typecheck
         run: pnpm typecheck
 
-      - name: Run automated unit and contract tests
-        run: pnpm test
-
-      - name: Run PostgreSQL constraint integration tests
+      - name: Run full unit and live PostgreSQL 16 + Redis 7 integration test suite
         env:
           DATABASE_URL: postgresql://moxy:moxy_test_password@localhost:5432/moxy_play_test
+          REDIS_URL: redis://127.0.0.1:6379
           RUN_DB_TESTS: '1'
-        run: pnpm exec vitest run packages/shared/src/db/schema.integration.test.ts
+          FAIL_ON_SKIPPED_INTEGRATION: '1'
+        run: pnpm test
+
+      - name: Run deterministic multi-game simulations
+        run: pnpm simulate:all
+
+      - name: Run secret & security scan
+        run: pnpm security:scan
 
       - name: Build packages and applications
         run: pnpm build

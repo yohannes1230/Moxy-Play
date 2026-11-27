@@ -136,6 +136,37 @@ describe('Chess Engine Unit & Ruleset Verification', () => {
     expect(state.winnerPlayerId).toBe('p-black');
     expect(state.outcome?.reason).toBe('TIMEOUT');
   });
+
+  it('P1-2: detects threefold repetition draw via moveHistory replay', () => {
+    let state = engine.createInitialState([pWhite, pBlack], undefined, {
+      matchId: 'threefold-test',
+      serverTimestampMs: 1000,
+    });
+
+    const moves: Array<{ actor: string; from: string; to: string }> = [
+      { actor: 'p-white', from: 'g1', to: 'f3' },
+      { actor: 'p-black', from: 'g8', to: 'f6' },
+      { actor: 'p-white', from: 'f3', to: 'g1' },
+      { actor: 'p-black', from: 'f6', to: 'g8' },
+      { actor: 'p-white', from: 'g1', to: 'f3' },
+      { actor: 'p-black', from: 'g8', to: 'f6' },
+      { actor: 'p-white', from: 'f3', to: 'g1' },
+      { actor: 'p-black', from: 'f6', to: 'g8' },
+    ];
+
+    moves.forEach((m, idx) => {
+      state = engine.reduce(
+        state,
+        makeEnv(m.actor, { type: 'MOVE', from: m.from, to: m.to }, idx, 2000 + idx * 1000)
+      );
+    });
+
+    expect(state.isDraw).toBe(true);
+    expect(state.drawReason).toBe('THREEFOLD_REPETITION');
+    expect(state.status).toBe('COMPLETED');
+    expect(state.outcome?.isDraw).toBe(true);
+    expect(state.outcome?.reason).toBe('DRAW');
+  });
 });
 
 describe('Chess Headless Bot Simulation & Deterministic Replay Suite', () => {

@@ -34,7 +34,7 @@ export const roomRoutes: FastPluginAsync = async (app) => {
       }
 
       const player = request.player!;
-      const { gameSlug, visibility, maxPlayers, durationMinutes } = parsed.data;
+      const { gameSlug, visibility, maxPlayers, durationMinutes, password } = parsed.data;
 
       const game = KNOWN_GAMES[gameSlug] || {
         id: '10000000-0000-0000-0000-000000000001',
@@ -49,6 +49,7 @@ export const roomRoutes: FastPluginAsync = async (app) => {
           visibility,
           maxPlayers,
           durationMinutes,
+          password,
         });
 
         return reply.status(201).send({
@@ -114,9 +115,10 @@ export const roomRoutes: FastPluginAsync = async (app) => {
       }
 
       const player = request.player!;
-      const { roomId: reqRoomId, roomCode, inviteToken } = parsed.data;
+      const { roomId: reqRoomId, roomCode, inviteToken, password } = parsed.data;
 
       let targetRoomId = reqRoomId;
+      const authorizedByInviteOrCode = Boolean(roomCode || inviteToken);
 
       if (!targetRoomId && roomCode) {
         const found = await app.roomRepo.getRoomByCode(roomCode);
@@ -154,17 +156,22 @@ export const roomRoutes: FastPluginAsync = async (app) => {
       const joinResult = await app.roomRepo.joinRoom({
         roomId: targetRoomId,
         userId: player.id,
+        password,
+        authorizedByInviteOrCode,
       });
 
       if (!joinResult.success) {
         const statusCode =
           joinResult.error?.code === 'ROOM_NOT_FOUND'
             ? 404
-            : joinResult.error?.code === 'ALREADY_IN_ROOM' ||
-                joinResult.error?.code === 'ROOM_NOT_JOINABLE' ||
-                joinResult.error?.code === 'ROOM_FULL'
-              ? 409
-              : 400;
+            : joinResult.error?.code === 'PRIVATE_ROOM_REQUIRES_INVITE' ||
+                joinResult.error?.code === 'INVALID_ROOM_PASSWORD'
+              ? 403
+              : joinResult.error?.code === 'ALREADY_IN_ROOM' ||
+                  joinResult.error?.code === 'ROOM_NOT_JOINABLE' ||
+                  joinResult.error?.code === 'ROOM_FULL'
+                ? 409
+                : 400;
 
         return reply.status(statusCode).send({
           error: joinResult.error || {
@@ -199,6 +206,20 @@ export const roomRoutes: FastPluginAsync = async (app) => {
             message: 'Room not found',
           },
         });
+      }
+
+      if (room.visibility === 'PRIVATE') {
+        const requesterId = request.player?.id;
+        const isMember =
+          requesterId === room.hostUserId || room.players.some((p) => p.userId === requesterId);
+        if (!isMember) {
+          return reply.status(403).send({
+            error: {
+              code: 'FORBIDDEN_PRIVATE_ROOM',
+              message: 'You are not authorized to view this private room',
+            },
+          });
+        }
       }
 
       return reply.status(200).send({ room });

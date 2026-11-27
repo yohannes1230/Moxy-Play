@@ -2,9 +2,12 @@ import { Queue, Worker, UnrecoverableError, type Job } from 'bullmq';
 import { z } from 'zod';
 import { loadEnv } from '@moxy-play/config';
 import {
+  type FailedTimerJobInfo,
   type IMatchRepository,
   type IMatchTimerScheduler,
+  type MatchTimeoutPubSubEvent,
   type MatchTimerScheduleInput,
+  type TimerJobStatus,
 } from '@moxy-play/shared';
 import {
   createMatchTimeoutHandler,
@@ -84,6 +87,15 @@ export class BullMQWorkerTimerScheduler implements IMatchTimerScheduler {
   public async scheduleTimer(input: MatchTimerScheduleInput): Promise<void> {
     const delay = Math.max(0, input.deadlineAtMs - Date.now());
     const jobId = buildTimerJobId(input.matchId, input.deadlineId, input.turnVersion);
+    const existing = await this.queue.getJob(jobId);
+    if (existing) {
+      const existingState = await existing.getState();
+      if (existingState === 'failed') {
+        throw new Error(
+          `FAILED_TIMER_JOB_EXISTS: Cannot silently reschedule ${jobId} while a failed job remains (${existing.failedReason || 'unknown'})`
+        );
+      }
+    }
     await this.queue.add(
       'match-timeout',
       {
@@ -121,17 +133,45 @@ export class BullMQWorkerTimerScheduler implements IMatchTimerScheduler {
     deadlineId: string,
     turnVersion: number
   ): Promise<boolean> {
+    return (await this.getTimerJobState(matchId, deadlineId, turnVersion)) === 'active_or_pending';
+  }
+
+  public async getTimerJobState(
+    matchId: string,
+    deadlineId: string,
+    turnVersion: number
+  ): Promise<TimerJobStatus> {
     const jobId = buildTimerJobId(matchId, deadlineId, turnVersion);
     const job = await this.queue.getJob(jobId);
-    if (!job) return false;
+    if (!job) return 'missing';
     const state = await job.getState();
-    return (
+    if (state === 'failed') return 'failed';
+    if (
       state === 'delayed' ||
       state === 'waiting' ||
       state === 'active' ||
       state === 'prioritized' ||
       state === 'waiting-children'
-    );
+    ) {
+      return 'active_or_pending';
+    }
+    return 'missing';
+  }
+
+  public async getFailedTimerInfo(
+    matchId: string,
+    deadlineId: string,
+    turnVersion: number
+  ): Promise<FailedTimerJobInfo | null> {
+    const jobId = buildTimerJobId(matchId, deadlineId, turnVersion);
+    const job = await this.queue.getJob(jobId);
+    if (!job) return null;
+    const state = await job.getState();
+    if (state !== 'failed') return null;
+    return {
+      reason: job.failedReason || 'UNKNOWN_FAILURE',
+      attemptsMade: job.attemptsMade,
+    };
   }
 }
 
@@ -211,7 +251,10 @@ export interface PeriodicReconcilerOptions {
   matchRepo: IMatchRepository;
   timerScheduler: IMatchTimerScheduler;
   intervalMs?: number;
+  batchSize?: number;
+  budgetMs?: number;
   runOnStart?: boolean;
+  onMatchDisputed?: (event: MatchTimeoutPubSubEvent) => Promise<void> | void;
   onReconciled?: (result: DeadlineReconciliationResult) => void;
   onError?: (err: unknown) => void;
 }
@@ -220,7 +263,10 @@ export class PeriodicDeadlineReconciler {
   private readonly matchRepo: IMatchRepository;
   private readonly timerScheduler: IMatchTimerScheduler;
   private readonly intervalMs: number;
+  private readonly batchSize?: number;
+  private readonly budgetMs?: number;
   private readonly runOnStart: boolean;
+  private readonly onMatchDisputed?: (event: MatchTimeoutPubSubEvent) => Promise<void> | void;
   private readonly onReconciled?: (result: DeadlineReconciliationResult) => void;
   private readonly onError?: (err: unknown) => void;
 
@@ -232,7 +278,10 @@ export class PeriodicDeadlineReconciler {
     this.matchRepo = options.matchRepo;
     this.timerScheduler = options.timerScheduler;
     this.intervalMs = options.intervalMs ?? 30_000;
+    this.batchSize = options.batchSize;
+    this.budgetMs = options.budgetMs;
     this.runOnStart = options.runOnStart ?? true;
+    this.onMatchDisputed = options.onMatchDisputed;
     this.onReconciled = options.onReconciled;
     this.onError = options.onError;
   }
@@ -259,9 +308,12 @@ export class PeriodicDeadlineReconciler {
         const result = await reconcileMissingDeadlines({
           matchRepo: this.matchRepo,
           timerScheduler: this.timerScheduler,
+          batchSize: this.batchSize,
+          budgetMs: this.budgetMs,
+          onMatchDisputed: this.onMatchDisputed,
         });
         console.log(
-          `[TimerWorker:Reconciliation] scanned=${result.scanned} alreadyScheduled=${result.alreadyScheduled} scheduled=${result.scheduled} completedSkipped=${result.completedSkipped} failedActivationCleaned=${result.failedActivationCleaned} rejected=${result.rejected}`
+          `[TimerWorker:Reconciliation] scanned=${result.scanned} alreadyScheduled=${result.alreadyScheduled} scheduled=${result.scheduled} completedSkipped=${result.completedSkipped} failedActivationCleaned=${result.failedActivationCleaned} disputed=${result.disputed} rejected=${result.rejected} budgetExceeded=${result.budgetExceeded}`
         );
         this.onReconciled?.(result);
         return result;

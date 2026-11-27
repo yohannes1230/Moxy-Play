@@ -128,6 +128,29 @@ describe('Quick Trivia Engine Unit & Ruleset Verification', () => {
     expect(state.players[0]?.score).toBeGreaterThan(500);
     expect(state.players[1]?.score).toBe(0);
   });
+
+  it('P1-1: deterministically selects varied 5-question sets across different matchIds while preserving replay determinism', () => {
+    const a1 = engine.createInitialState([p1, p2], undefined, {
+      matchId: 'trivia-seed-alpha',
+      serverTimestampMs: 1000,
+    });
+    const a2 = engine.createInitialState([p1, p2], undefined, {
+      matchId: 'trivia-seed-alpha',
+      serverTimestampMs: 1000,
+    });
+    const b1 = engine.createInitialState([p1, p2], undefined, {
+      matchId: 'trivia-seed-beta',
+      serverTimestampMs: 1000,
+    });
+
+    const idsA1 = a1.questions.map((q) => q.id);
+    const idsA2 = a2.questions.map((q) => q.id);
+    const idsB1 = b1.questions.map((q) => q.id);
+
+    expect(idsA1).toHaveLength(5);
+    expect(idsA1).toEqual(idsA2);
+    expect(idsA1).not.toEqual(idsB1);
+  });
 });
 
 describe('Quick Trivia Headless Bot Simulation & Deterministic Replay Suite', () => {

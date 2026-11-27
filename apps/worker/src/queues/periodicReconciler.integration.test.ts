@@ -249,13 +249,22 @@ describe(
         expect(reconciler.isRunning()).toBe(true);
 
         // Wait for at least one pass that records rejected scheduling while Redis is down
-        await new Promise((r) => setTimeout(r, 220));
+        const waitStart1 = Date.now();
+        while (rejectedPasses < 1 && Date.now() - waitStart1 < 5000) {
+          await new Promise((r) => setTimeout(r, 50));
+        }
         expect(rejectedPasses).toBeGreaterThanOrEqual(1);
         expect(reconciler.isRunning()).toBe(true);
 
         // 4. Recover Redis without restarting reconciler -> next periodic pass schedules activeMatchId
         failRedis = false;
-        await new Promise((r) => setTimeout(r, 380));
+        const waitStart2 = Date.now();
+        while (
+          (!(await realScheduler.hasTimer(activeMatchId, 'deadline-1', 1)) || passes.length < 2) &&
+          Date.now() - waitStart2 < 5000
+        ) {
+          await new Promise((r) => setTimeout(r, 50));
+        }
 
         expect(await realScheduler.hasTimer(activeMatchId, 'deadline-1', 1)).toBe(true);
         expect(await realScheduler.hasTimer(completedMatchId, 'deadline-0', 0)).toBe(false);
@@ -299,7 +308,10 @@ describe(
 
       try {
         reconciler.start();
-        await new Promise((r) => setTimeout(r, 600));
+        const waitStart = Date.now();
+        while ((errors.length < 2 || recoveredPasses < 1) && Date.now() - waitStart < 5000) {
+          await new Promise((r) => setTimeout(r, 50));
+        }
 
         expect(errors.length).toBeGreaterThanOrEqual(2);
         expect(recoveredPasses).toBeGreaterThanOrEqual(1);

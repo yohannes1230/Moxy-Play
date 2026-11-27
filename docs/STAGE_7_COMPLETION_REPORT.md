@@ -5,7 +5,7 @@
 **Document Reference:** `docs/STAGE_7_COMPLETION_REPORT.md`  
 **Date:** 27 November 2026  
 **Git Branch:** `feature/stage-7-game-ui-frontend`  
-**Base Commit:** `dac5452`  
+**Base Commit:** `3d06c0e`  
 **Controlling Specification:** `MOXY_PLAY_ANTIGRAVITY_SPEC.md` (v1.4)  
 **Status:** IMPLEMENTED & LOCALLY VERIFIED — FINAL ACCEPTANCE PENDING INDEPENDENT OWNER SOURCE REVIEW
 
@@ -385,7 +385,8 @@ With all Stage 7 persistence, timeout durability, terminal-state atomicity, and 
 - [x] **Strict Canonical Recovery (`restoreMatch`):** Removed `'xo'` fallback; unknown canonical `gameId`s fail safely without registering in-memory matches (`canonicalIdentity.test.ts` 7/7).
 - [x] **BullMQ Reliability, Retry & Reconciliation (`ADR-035`):** Recoverable deadline scheduling (`startMatch` fails closed, post-move preserves committed action), bounded exponential retry (`attempts: 5`, `removeOnFail: false`, `UnrecoverableError` for invalid/unsupported/policy-mismatch/reducer-error), and `reconcileMissingDeadlines()` verified (`bullmqReliability.integration.test.ts` 3/3 live on PG 16.15 & Redis 7.4.12).
 - [x] **Failed-Activation Lifecycle, Periodic Reconciliation & Permanent Reducer Classification (`ADR-036`):** Drizzle migration `0006_match_failed_activation_status.sql` (`FAILED_ACTIVATION` status), atomic match+room cleanup (`markActivationFailed`), PG outage retry (`retryPendingActivationCleanups` + `cleanupOrphanedFailedActivations`), `FAILED_ACTIVATION` timeout blocking, `PeriodicDeadlineReconciler` (`RECONCILE_INTERVAL_MS=30000`) in `apps/worker` (`periodicReconciler.integration.test.ts` 2/2 live on PG 16.15 & Redis 7.4.12), and `REDUCER_ERROR` `permanent: true` classification.
-- [x] **Quality Gates:** 360/360 tests passed (0 skipped, 0 failures across 49 test suites on live PG 16.15 & Redis 7.4.12), 750/750 headless simulations passed (0 drift), 0 lint errors/warnings, 0 secrets.
+- [x] **Consolidated Stage 7 Security, Multi-Process & Scalability Hardening (`ADR-037`):** Consolidated findings register (`docs/STAGE_7_FINDINGS_REGISTER.md`), multi-process `applyTimeout` PG refresh, set-based `EXISTS` cleanup (70,000+ rooms), failed BullMQ job detection & `DISPUTED` recovery, incremental `getEvents(afterSequence)` + batched/budgeted reconciliation, rotating refresh tokens (`0007_private_rooms_and_auth_sessions.sql`), private-room password/invite authorization, authoritative `match:resync` reload, atomic Redis Lua ready-check, Trivia seeded selection, Chess threefold repetition ($O(1)$), and CI live-service parity (`.github/workflows/ci.yml`).
+- [x] **Quality Gates:** 369/369 tests passed (0 skipped, 0 failures across 51 test suites on live PG 16.15 & Redis 7.4.12 with `RUN_DB_TESTS=1` & `FAIL_ON_SKIPPED_INTEGRATION=1`), 750/750 headless simulations passed (0 drift), 0 lint errors/warnings, 0 secrets.
 - [x] **Monetization Restrictions:** Hard-disabled (`MVP_MONETIZATION_ENABLED = false`).
 
 **Pending Independent Source Review Before Stage 8 Authorization.**

@@ -183,8 +183,22 @@ export class QuickTriviaEngine implements GameDefinition<
       answeredAtMs: null,
     };
 
-    // Pick 5 questions from pool
-    const questions = TRIVIA_QUESTION_POOL.slice(0, 5);
+    // Pick 5 questions deterministically from pool using matchId/serverTimestampMs seed
+    const pool = [...TRIVIA_QUESTION_POOL];
+    const seedStr = `${options?.matchId || 'trivia'}:${options?.serverTimestampMs || 0}`;
+    let seed = 2166136261;
+    for (let i = 0; i < seedStr.length; i++) {
+      seed ^= seedStr.charCodeAt(i);
+      seed = Math.imul(seed, 16777619);
+    }
+    for (let i = pool.length - 1; i > 0; i--) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      const j = seed % (i + 1);
+      const tmp = pool[i]!;
+      pool[i] = pool[j]!;
+      pool[j] = tmp;
+    }
+    const questions = pool.slice(0, 5);
     const roundDurationMs = 15000;
     const serverTimestampMs = options?.serverTimestampMs || 0;
 

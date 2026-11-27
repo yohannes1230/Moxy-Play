@@ -10,6 +10,7 @@ export interface RoomRecord {
   inviteTokenHash: string;
   status: RoomStatus;
   visibility: RoomVisibility;
+  hasPassword?: boolean;
   maxPlayers: number;
   roomVersion: number;
   expiresAt: Date;
@@ -59,13 +60,19 @@ export interface IRoomRepository {
     visibility: RoomVisibility;
     maxPlayers?: number;
     durationMinutes?: number;
+    password?: string;
   }): Promise<CreateRoomResult>;
 
   getRoomById(id: string): Promise<RoomWithPlayers | null>;
   getRoomByCode(code: string): Promise<RoomWithPlayers | null>;
   getRoomByInviteToken(token: string): Promise<RoomWithPlayers | null>;
 
-  joinRoom(params: { roomId: string; userId: string }): Promise<JoinRoomResult>;
+  joinRoom(params: {
+    roomId: string;
+    userId: string;
+    password?: string;
+    authorizedByInviteOrCode?: boolean;
+  }): Promise<JoinRoomResult>;
 
   leaveRoom(params: { roomId: string; userId: string }): Promise<{
     success: boolean;
@@ -106,6 +113,23 @@ export function hashInviteToken(token: string): string {
   return crypto.createHash('sha256').update(token.trim()).digest('hex');
 }
 
+export function hashRoomPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+export function verifyRoomPassword(password: string, storedHash: string): boolean {
+  const parts = storedHash.split(':');
+  if (parts.length !== 2) return false;
+  const [salt, expectedHex] = parts;
+  if (!salt || !expectedHex) return false;
+  const derived = crypto.scryptSync(password, salt, 64);
+  const expectedBuf = Buffer.from(expectedHex, 'hex');
+  if (derived.length !== expectedBuf.length) return false;
+  return crypto.timingSafeEqual(derived, expectedBuf);
+}
+
 export class PostgresRoomRepository implements IRoomRepository {
   private readonly client: ReturnType<typeof postgres>;
   private readonly ownsClient: boolean;
@@ -126,11 +150,13 @@ export class PostgresRoomRepository implements IRoomRepository {
     visibility: RoomVisibility;
     maxPlayers?: number;
     durationMinutes?: number;
+    password?: string;
   }): Promise<CreateRoomResult> {
     const roomCode = generateRoomCode();
     const inviteToken = generateInviteToken();
     const roomCodeHash = hashToken(roomCode);
     const inviteTokenHash = hashInviteToken(inviteToken);
+    const passwordHash = params.password ? hashRoomPassword(params.password) : null;
     const maxPlayers = params.maxPlayers ?? 2;
     const durationMinutes = params.durationMinutes ?? 30;
 
@@ -144,6 +170,7 @@ export class PostgresRoomRepository implements IRoomRepository {
           host_user_id,
           room_code_hash,
           invite_token_hash,
+          password_hash,
           status,
           visibility,
           max_players,
@@ -155,6 +182,7 @@ export class PostgresRoomRepository implements IRoomRepository {
           ${params.hostUserId},
           ${roomCodeHash},
           ${inviteTokenHash},
+          ${passwordHash},
           'WAITING',
           ${params.visibility},
           ${maxPlayers},
@@ -235,7 +263,12 @@ export class PostgresRoomRepository implements IRoomRepository {
     return this.hydrateRoom(roomRows[0]);
   }
 
-  public async joinRoom(params: { roomId: string; userId: string }): Promise<JoinRoomResult> {
+  public async joinRoom(params: {
+    roomId: string;
+    userId: string;
+    password?: string;
+    authorizedByInviteOrCode?: boolean;
+  }): Promise<JoinRoomResult> {
     let assignedSeat: number = -1;
 
     try {
@@ -262,6 +295,26 @@ export class PostgresRoomRepository implements IRoomRepository {
           // Auto-expire
           await sqlTx`UPDATE rooms SET status = 'EXPIRED' WHERE id = ${params.roomId}`;
           throw new Error('ROOM_EXPIRED: This room invitation has expired');
+        }
+
+        // 2b. Private-room & password authorization checks
+        if (
+          room.visibility === 'PRIVATE' &&
+          !params.authorizedByInviteOrCode &&
+          room.host_user_id !== params.userId
+        ) {
+          throw new Error(
+            'PRIVATE_ROOM_REQUIRES_INVITE: Joining a private room requires an invite token or room code'
+          );
+        }
+
+        if (room.password_hash) {
+          if (
+            !params.password ||
+            !verifyRoomPassword(params.password, String(room.password_hash))
+          ) {
+            throw new Error('INVALID_ROOM_PASSWORD: Invalid or missing room password');
+          }
         }
 
         // 3. Existing Membership Check
@@ -506,6 +559,7 @@ export class PostgresRoomRepository implements IRoomRepository {
       inviteTokenHash: String(row.invite_token_hash),
       status: row.status as RoomStatus,
       visibility: row.visibility as RoomVisibility,
+      hasPassword: Boolean(row.password_hash),
       maxPlayers: Number(row.max_players),
       roomVersion: Number(row.room_version),
       expiresAt: new Date(String(row.expires_at)),
@@ -524,6 +578,7 @@ export class PostgresRoomRepository implements IRoomRepository {
  */
 export class InMemoryRoomRepository implements IRoomRepository {
   private readonly rooms = new Map<string, RoomRecord & { gameSlug: string; gameName: string }>();
+  private readonly passwordHashes = new Map<string, string>();
   private readonly players = new Map<string, RoomPlayerRecord[]>(); // roomId -> players
   private readonly codeIndex = new Map<string, string>(); // codeHash -> roomId
   private readonly tokenIndex = new Map<string, string>(); // tokenHash -> roomId
@@ -535,6 +590,7 @@ export class InMemoryRoomRepository implements IRoomRepository {
     maxPlayers?: number;
     durationMinutes?: number;
     hostDisplayName?: string;
+    password?: string;
   }): Promise<CreateRoomResult> {
     const id = crypto.randomUUID();
     const roomCode = generateRoomCode();
@@ -552,6 +608,7 @@ export class InMemoryRoomRepository implements IRoomRepository {
       inviteTokenHash,
       status: 'WAITING',
       visibility: params.visibility,
+      hasPassword: Boolean(params.password),
       maxPlayers: params.maxPlayers ?? 2,
       roomVersion: 0,
       expiresAt,
@@ -561,6 +618,10 @@ export class InMemoryRoomRepository implements IRoomRepository {
       gameSlug: 'xo',
       gameName: 'XO (Tic-Tac-Toe)',
     };
+
+    if (params.password) {
+      this.passwordHashes.set(id, hashRoomPassword(params.password));
+    }
 
     const hostPlayer: RoomPlayerRecord = {
       roomId: id,
@@ -620,6 +681,8 @@ export class InMemoryRoomRepository implements IRoomRepository {
     userId: string;
     displayName?: string;
     telegramUsername?: string;
+    password?: string;
+    authorizedByInviteOrCode?: boolean;
   }): Promise<JoinRoomResult> {
     const room = this.rooms.get(params.roomId);
     if (!room) {
@@ -636,6 +699,33 @@ export class InMemoryRoomRepository implements IRoomRepository {
     if (room.expiresAt.getTime() <= Date.now()) {
       room.status = 'EXPIRED';
       return { success: false, error: { code: 'ROOM_EXPIRED', message: 'Room has expired' } };
+    }
+
+    if (
+      room.visibility === 'PRIVATE' &&
+      !params.authorizedByInviteOrCode &&
+      room.hostUserId !== params.userId
+    ) {
+      return {
+        success: false,
+        error: {
+          code: 'PRIVATE_ROOM_REQUIRES_INVITE',
+          message: 'Joining a private room requires an invite token or room code',
+        },
+      };
+    }
+
+    const storedPasswordHash = this.passwordHashes.get(params.roomId);
+    if (storedPasswordHash) {
+      if (!params.password || !verifyRoomPassword(params.password, storedPasswordHash)) {
+        return {
+          success: false,
+          error: {
+            code: 'INVALID_ROOM_PASSWORD',
+            message: 'Invalid or missing room password',
+          },
+        };
+      }
     }
 
     const currentPlayers = this.players.get(params.roomId) || [];

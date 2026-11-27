@@ -131,6 +131,7 @@ export const rooms = pgTable(
       .references(() => users.id),
     roomCodeHash: text('room_code_hash').unique().notNull(),
     inviteTokenHash: text('invite_token_hash').unique().notNull(),
+    passwordHash: text('password_hash'),
     status: text('status', {
       enum: ['WAITING', 'READY', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED', 'EXPIRED'],
     })
@@ -443,5 +444,27 @@ export const referralTokens = pgTable(
   (table) => [
     index('idx_referral_tokens_telegram_user').on(table.telegramUserId),
     index('idx_referral_tokens_hash').on(table.tokenHash),
+  ]
+);
+
+// 17. Auth Sessions (Rotating Refresh Tokens)
+export const authSessions = pgTable(
+  'auth_sessions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    tokenFamily: uuid('token_family').notNull(),
+    refreshTokenHash: text('refresh_token_hash').unique().notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    replacedBySessionId: uuid('replaced_by_session_id'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('idx_auth_sessions_user_id').on(table.userId),
+    index('idx_auth_sessions_token_family').on(table.tokenFamily),
+    index('idx_auth_sessions_refresh_hash').on(table.refreshTokenHash),
   ]
 );

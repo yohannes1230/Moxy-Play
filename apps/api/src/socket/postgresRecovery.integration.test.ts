@@ -42,10 +42,13 @@ describe('PostgreSQL 16 Durable State Recovery Integration Tests', { timeout: 45
 
       matchRepo = new PostgresMatchRepository(sql);
 
-      // Clean up previous runs
-      await sql`DELETE FROM game_events WHERE match_id::text LIKE '10101010-%'`;
+      // Clean up previous runs (delete dependent rooms/matches before users)
       await sql`DELETE FROM match_snapshots WHERE match_id::text LIKE '10101010-%'`;
+      await sql`DELETE FROM game_events WHERE match_id::text LIKE '10101010-%'`;
       await sql`DELETE FROM matches WHERE id::text LIKE '10101010-%'`;
+      await sql`DELETE FROM room_players WHERE user_id IN (${testUserId1}, ${testUserId2}) OR room_id IN (SELECT id FROM rooms WHERE host_user_id IN (${testUserId1}, ${testUserId2}))`;
+      await sql`DELETE FROM matches WHERE room_id IN (SELECT id FROM rooms WHERE host_user_id IN (${testUserId1}, ${testUserId2}))`;
+      await sql`DELETE FROM rooms WHERE host_user_id IN (${testUserId1}, ${testUserId2})`;
 
       // Clean and seed test players and room
       await sql`DELETE FROM users WHERE id IN (${testUserId1}, ${testUserId2})`;
@@ -76,6 +79,9 @@ describe('PostgreSQL 16 Durable State Recovery Integration Tests', { timeout: 45
 
   beforeEach((ctx) => {
     if (!isDbAvailable) {
+      if (process.env.FAIL_ON_SKIPPED_INTEGRATION === '1') {
+        throw new Error('FAIL_ON_SKIPPED_INTEGRATION=1: PostgreSQL 16 unavailable');
+      }
       ctx.skip();
     }
   });

@@ -88,16 +88,33 @@ export interface MatchTimerScheduleInput {
   readonly policy: 'AUTO_PASS' | 'FORFEIT' | 'RESOLVE_DEFAULT' | 'END_MATCH';
 }
 
+export type TimerJobStatus = 'active_or_pending' | 'failed' | 'missing';
+
+export interface FailedTimerJobInfo {
+  readonly reason: string;
+  readonly attemptsMade?: number;
+}
+
 export interface IMatchTimerScheduler {
   scheduleTimer(input: MatchTimerScheduleInput): Promise<void>;
   cancelTimer(matchId: string, deadlineId: string, turnVersion: number): Promise<void>;
   hasTimer?(matchId: string, deadlineId: string, turnVersion: number): Promise<boolean>;
+  getTimerJobState?(
+    matchId: string,
+    deadlineId: string,
+    turnVersion: number
+  ): Promise<TimerJobStatus>;
+  getFailedTimerInfo?(
+    matchId: string,
+    deadlineId: string,
+    turnVersion: number
+  ): Promise<FailedTimerJobInfo | null>;
 }
 
 export const MATCH_EVENTS_CHANNEL = 'moxy:match:events' as const;
 
 export interface MatchTimeoutPubSubEvent {
-  readonly type: 'TIMEOUT_APPLIED';
+  readonly type: 'TIMEOUT_APPLIED' | 'MATCH_DISPUTED';
   readonly matchId: string;
   readonly stateVersion: number;
   readonly status: 'IN_PROGRESS' | 'COMPLETED' | 'ABANDONED' | 'DISPUTED';

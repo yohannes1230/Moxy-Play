@@ -7,6 +7,7 @@ import {
   type IPlayerRepository,
   type IRoomRepository,
   type IMatchRepository,
+  type IAuthSessionRepository,
   type IMatchTimerScheduler,
   PostgresPlayerRepository,
   InMemoryPlayerRepository,
@@ -14,7 +15,10 @@ import {
   InMemoryRoomRepository,
   PostgresMatchRepository,
   InMemoryMatchRepository,
+  PostgresAuthSessionRepository,
+  InMemoryAuthSessionRepository,
   ensureCanonicalGames,
+  postgres,
 } from '@moxy-play/shared';
 import { healthRoutes } from './routes/health.js';
 import { authRoutes } from './routes/auth.js';
@@ -32,6 +36,7 @@ export interface BuildServerOptions {
   playerRepo?: IPlayerRepository;
   roomRepo?: IRoomRepository;
   matchRepo?: IMatchRepository;
+  authSessionRepo?: IAuthSessionRepository;
   matchmakingService?: IMatchmakingService;
   presenceService?: IPresenceService;
   timerScheduler?: IMatchTimerScheduler;
@@ -46,8 +51,14 @@ export async function buildServer(options: BuildServerOptions = {}) {
     throw new Error('PRODUCTION_DATABASE_REQUIRED: DATABASE_URL must be configured in production');
   }
 
+  const usesDatabase =
+    Boolean(env.DATABASE_URL) &&
+    (!options.playerRepo || options.playerRepo instanceof PostgresPlayerRepository) &&
+    (!options.roomRepo || options.roomRepo instanceof PostgresRoomRepository) &&
+    (!options.matchRepo || options.matchRepo instanceof PostgresMatchRepository);
+
   // Ensure canonical games exist in PostgreSQL before accepting requests
-  if (env.DATABASE_URL) {
+  if (usesDatabase && env.DATABASE_URL) {
     try {
       await ensureCanonicalGames(env.DATABASE_URL);
     } catch (err) {
@@ -88,6 +99,19 @@ export async function buildServer(options: BuildServerOptions = {}) {
       ? new PostgresMatchRepository(env.DATABASE_URL)
       : new InMemoryMatchRepository());
 
+  const usePostgresAuthSessions =
+    !options.authSessionRepo &&
+    Boolean(env.DATABASE_URL) &&
+    (!options.playerRepo || options.playerRepo instanceof PostgresPlayerRepository);
+  const ownedAuthPgClient = usePostgresAuthSessions
+    ? postgres(env.DATABASE_URL!, { max: 5 })
+    : null;
+  const authSessionRepo =
+    options.authSessionRepo ||
+    (ownedAuthPgClient
+      ? new PostgresAuthSessionRepository(ownedAuthPgClient)
+      : new InMemoryAuthSessionRepository());
+
   const matchmakingService =
     options.matchmakingService ||
     (env.REDIS_URL && env.NODE_ENV !== 'test'
@@ -103,6 +127,7 @@ export async function buildServer(options: BuildServerOptions = {}) {
   app.decorate('playerRepo', playerRepo);
   app.decorate('roomRepo', roomRepo);
   app.decorate('matchRepo', matchRepo);
+  app.decorate('authSessionRepo', authSessionRepo);
 
   // Attach Authentication and Authorization Hooks
   const { authenticate, requireActivePlayer } = createAuthHooks({
@@ -162,6 +187,9 @@ export async function buildServer(options: BuildServerOptions = {}) {
     }
     if (ownedMatchEventSubscriber) {
       await ownedMatchEventSubscriber.quit().catch(() => {});
+    }
+    if (ownedAuthPgClient) {
+      await ownedAuthPgClient.end({ timeout: 2 }).catch(() => {});
     }
   });
 

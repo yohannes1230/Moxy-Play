@@ -40,10 +40,23 @@ export class MultiGameMatchCoordinator {
   private readonly timerScheduler?: IMatchTimerScheduler;
   private readonly restoreFailureCodes = new Map<string, string>();
   private readonly pendingActivationCleanups = new Map<string, string>();
+  private readonly maxTerminalCachedMatches = 200;
 
   constructor(matchRepo?: IMatchRepository, timerScheduler?: IMatchTimerScheduler) {
     this.matchRepo = matchRepo || new InMemoryMatchRepository();
     this.timerScheduler = timerScheduler;
+  }
+
+  private evictTerminalMatchesIfNeeded(): void {
+    if (this.matches.size <= this.maxTerminalCachedMatches) return;
+    for (const [id, entry] of this.matches.entries()) {
+      if (entry.state?.status && entry.state.status !== 'IN_PROGRESS') {
+        this.matches.delete(id);
+        if (this.matches.size <= this.maxTerminalCachedMatches) {
+          break;
+        }
+      }
+    }
   }
 
   private async syncDeadlineTimer(
@@ -411,8 +424,11 @@ export class MultiGameMatchCoordinator {
       return null;
     }
 
-    // Replay any events since the snapshot
-    const events = await this.matchRepo.getEvents(matchId);
+    // Replay only delta events since the latest snapshot
+    const events = await this.matchRepo.getEvents(
+      matchId,
+      snapshot ? state.stateVersion : undefined
+    );
     for (const evt of events) {
       if (evt.sequenceNumber > state.stateVersion) {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -671,10 +687,30 @@ export class MultiGameMatchCoordinator {
     errorMessage?: string;
   }> {
     const { matchId, deadlineId, turnVersion, timedOutUserId, expectedPolicy } = params;
+
+    // Always verify cached state against authoritative PostgreSQL match record so a long-lived
+    // worker coordinator never evaluates a timeout against stale cached state after API advances.
     let entry = this.matches.get(matchId);
-    if (!entry) {
-      entry = (await this.restoreMatch(matchId)) || undefined;
+    const dbMatch = await this.matchRepo.getMatch(matchId);
+    if (!dbMatch) {
+      this.matches.delete(matchId);
+      const failureCode = this.restoreFailureCodes.get(matchId) || 'MATCH_NOT_FOUND';
+      return {
+        success: false,
+        permanent: false,
+        errorCode: failureCode,
+        errorMessage: `Match ${matchId} could not be resolved (${failureCode})`,
+      };
     }
+
+    if (
+      !entry ||
+      entry.state?.stateVersion !== dbMatch.stateVersion ||
+      entry.state?.status !== dbMatch.status
+    ) {
+      entry = (await this.reloadMatchFromRepository(matchId)) || undefined;
+    }
+
     if (!entry) {
       const failureCode = this.restoreFailureCodes.get(matchId) || 'MATCH_NOT_FOUND';
       const permanent =
@@ -807,6 +843,9 @@ export class MultiGameMatchCoordinator {
     // 4. Update in-memory state ONLY after durable persistence succeeds, then sync next/cancel timer
     entry.state = nextState;
     const timerSync = await this.syncDeadlineTimer(entry, { throwOnScheduleFailure: false });
+    if (nextState.status !== 'IN_PROGRESS') {
+      this.evictTerminalMatchesIfNeeded();
+    }
 
     return {
       success: true,
@@ -821,68 +860,192 @@ export class MultiGameMatchCoordinator {
   }
 }
 
+export function getExpectedDeadlineIdForMatch(
+  gameId: string,
+  matchId: string,
+  stateVersion: number
+): string | null {
+  if (gameId === KNOWN_GAMES.xo.id) {
+    return `deadline-${stateVersion}`;
+  }
+  if (
+    gameId === KNOWN_GAMES.ludo.id ||
+    gameId === KNOWN_GAMES.chess.id ||
+    gameId === KNOWN_GAMES['connect-four'].id ||
+    gameId === KNOWN_GAMES.rps.id ||
+    gameId === KNOWN_GAMES.trivia.id
+  ) {
+    return `deadline_${matchId}_${stateVersion}`;
+  }
+  return null;
+}
+
 export interface DeadlineReconciliationResult {
   scanned: number;
   alreadyScheduled: number;
   scheduled: number;
   completedSkipped: number;
   failedActivationCleaned: number;
+  disputed: number;
   rejected: number;
+  budgetExceeded: boolean;
 }
 
 /**
- * Scans active IN_PROGRESS matches in PostgreSQL, cleans up any orphaned failed activations,
- * reconstructs authoritative state from snapshots/events, checks whether the required BullMQ
- * timer job exists, and schedules missing jobs without creating duplicates.
+ * Incrementally scans active IN_PROGRESS matches in PostgreSQL in bounded batches and execution budget:
+ * - Cleans up pending/orphaned failed activations without aborting reconciliation on cleanup errors.
+ * - Checks BullMQ job status using lightweight deterministic job IDs before replaying match history.
+ * - Detects permanently failed timeout jobs, transitions affected matches to DISPUTED, and notifies listeners.
+ * - Reconstructs only matches with missing timers using snapshot + delta events and schedules missing jobs.
  */
 export async function reconcileMissingDeadlines(params: {
   matchRepo: IMatchRepository;
   timerScheduler: IMatchTimerScheduler;
   coordinator?: MultiGameMatchCoordinator;
+  batchSize?: number;
+  budgetMs?: number;
+  onMatchDisputed?: (event: MatchTimeoutPubSubEvent) => Promise<void> | void;
 }): Promise<DeadlineReconciliationResult> {
   const coordinator =
     params.coordinator || new MultiGameMatchCoordinator(params.matchRepo, params.timerScheduler);
+  const batchSize = Math.max(1, params.batchSize ?? 100);
+  const budgetMs = Math.max(50, params.budgetMs ?? 15_000);
+  const startedAtMs = Date.now();
 
-  const retriedCleanups = await coordinator.retryPendingActivationCleanups();
-  const orphanedCleaned = (await params.matchRepo.cleanupOrphanedFailedActivations?.()) ?? 0;
-  const activeMatches = await params.matchRepo.listActiveMatches();
+  let retriedCleanups = 0;
+  try {
+    retriedCleanups = await coordinator.retryPendingActivationCleanups();
+  } catch (err) {
+    console.error(
+      '[DeadlineReconciler] Failed to retry pending activation cleanups:',
+      err instanceof Error ? err.message : String(err)
+    );
+  }
+
+  let orphanedCleaned = 0;
+  try {
+    orphanedCleaned = (await params.matchRepo.cleanupOrphanedFailedActivations?.()) ?? 0;
+  } catch (err) {
+    console.error(
+      '[DeadlineReconciler] Failed to cleanup orphaned failed activations:',
+      err instanceof Error ? err.message : String(err)
+    );
+  }
 
   const summary: DeadlineReconciliationResult = {
-    scanned: activeMatches.length,
+    scanned: 0,
     alreadyScheduled: 0,
     scheduled: 0,
     completedSkipped: 0,
     failedActivationCleaned: retriedCleanups + orphanedCleaned,
+    disputed: 0,
     rejected: 0,
+    budgetExceeded: false,
   };
 
-  for (const record of activeMatches) {
-    try {
-      const entry = await coordinator.reloadMatchFromRepository(record.id);
-      if (!entry) {
-        summary.rejected++;
-        continue;
-      }
-      if (entry.state?.status !== 'IN_PROGRESS') {
-        summary.completedSkipped++;
-        continue;
+  let cursor: { afterStartedAt?: Date; afterId?: string } | undefined;
+
+  while (true) {
+    if (Date.now() - startedAtMs >= budgetMs) {
+      summary.budgetExceeded = true;
+      break;
+    }
+
+    const batch = await params.matchRepo.listActiveMatches(batchSize, cursor);
+    if (!batch || batch.length === 0) {
+      break;
+    }
+
+    summary.scanned += batch.length;
+
+    for (const record of batch) {
+      if (Date.now() - startedAtMs >= budgetMs) {
+        summary.budgetExceeded = true;
+        break;
       }
 
-      const ensureRes = await coordinator.ensureDeadlineScheduled(record.id);
-      if (ensureRes.alreadyScheduled) {
-        summary.alreadyScheduled++;
-      } else if (ensureRes.scheduled) {
-        summary.scheduled++;
-      } else {
+      try {
+        const expectedDeadlineId = getExpectedDeadlineIdForMatch(
+          record.gameId,
+          record.id,
+          record.stateVersion
+        );
+
+        if (expectedDeadlineId && typeof params.timerScheduler.getTimerJobState === 'function') {
+          const jobState = await params.timerScheduler.getTimerJobState(
+            record.id,
+            expectedDeadlineId,
+            record.stateVersion
+          );
+
+          if (jobState === 'active_or_pending') {
+            summary.alreadyScheduled++;
+            continue;
+          }
+
+          if (jobState === 'failed') {
+            const failedInfo = await params.timerScheduler.getFailedTimerInfo?.(
+              record.id,
+              expectedDeadlineId,
+              record.stateVersion
+            );
+            console.error(
+              `[DeadlineReconciler:FailedJobDetected] Match ${record.id} has permanently failed timer job (${expectedDeadlineId}@v${record.stateVersion}): ${failedInfo?.reason || 'UNKNOWN_FAILURE'}`
+            );
+            await params.matchRepo.markMatchDisputed?.(record.id, {
+              reason: 'TIMEOUT_JOB_PERMANENTLY_FAILED',
+              errorCode: 'TIMER_JOB_FAILED',
+              deadlineId: expectedDeadlineId,
+              turnVersion: record.stateVersion,
+              message: failedInfo?.reason || 'Timeout job failed in worker queue',
+            });
+            if (params.onMatchDisputed) {
+              await params.onMatchDisputed({
+                type: 'MATCH_DISPUTED',
+                matchId: record.id,
+                stateVersion: record.stateVersion,
+                status: 'DISPUTED',
+                outcome: null,
+              });
+            }
+            summary.disputed++;
+            continue;
+          }
+        }
+
+        const entry = await coordinator.reloadMatchFromRepository(record.id);
+        if (!entry) {
+          summary.rejected++;
+          continue;
+        }
+        if (entry.state?.status !== 'IN_PROGRESS') {
+          summary.completedSkipped++;
+          continue;
+        }
+
+        const ensureRes = await coordinator.ensureDeadlineScheduled(record.id);
+        if (ensureRes.alreadyScheduled) {
+          summary.alreadyScheduled++;
+        } else if (ensureRes.scheduled) {
+          summary.scheduled++;
+        } else {
+          summary.rejected++;
+        }
+      } catch (err) {
+        console.error(
+          `[DeadlineReconciler] Failed to reconcile match ${record.id}:`,
+          err instanceof Error ? err.message : String(err)
+        );
         summary.rejected++;
       }
-    } catch (err) {
-      console.error(
-        `[DeadlineReconciler] Failed to reconcile match ${record.id}:`,
-        err instanceof Error ? err.message : String(err)
-      );
-      summary.rejected++;
     }
+
+    if (summary.budgetExceeded || batch.length < batchSize) {
+      break;
+    }
+
+    const last = batch[batch.length - 1]!;
+    cursor = { afterStartedAt: last.startedAt, afterId: last.id };
   }
 
   return summary;

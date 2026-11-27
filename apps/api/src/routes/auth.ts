@@ -6,7 +6,9 @@ import { loadEnv } from '@moxy-play/config';
 import { devMockAuthQuerySchema } from '@moxy-play/validation';
 import {
   type IPlayerRepository,
+  type IAuthSessionRepository,
   InMemoryPlayerRepository,
+  InMemoryAuthSessionRepository,
   toPlayerProfileDto,
 } from '@moxy-play/shared';
 
@@ -124,12 +126,47 @@ export function validateTelegramInitData(
   }
 }
 
-export const authRoutes: FastifyPluginAsync<{ playerRepo?: IPlayerRepository }> = async (
-  fastify,
-  options
-) => {
+const refreshBodySchema = z.object({
+  refreshToken: z.string().min(16).max(256),
+});
+
+const logoutBodySchema = z.object({
+  refreshToken: z.string().min(16).max(256).optional(),
+  revokeAll: z.boolean().optional(),
+});
+
+export const authRoutes: FastifyPluginAsync<{
+  playerRepo?: IPlayerRepository;
+  authSessionRepo?: IAuthSessionRepository;
+}> = async (fastify, options) => {
   const env = loadEnv();
   const repo = options.playerRepo || fastify.playerRepo || new InMemoryPlayerRepository();
+  const sessionRepo =
+    options.authSessionRepo ||
+    (fastify as { authSessionRepo?: IAuthSessionRepository }).authSessionRepo ||
+    new InMemoryAuthSessionRepository();
+
+  function signAccessToken(
+    player: { id: string; telegramUsername: string | null; displayName: string; status: string },
+    isDevMock = false
+  ): string {
+    return jwt.sign(
+      {
+        sub: player.id,
+        username: player.telegramUsername,
+        displayName: player.displayName,
+        status: player.status,
+        ...(isDevMock ? { isDevMock: true } : {}),
+      },
+      env.JWT_SECRET,
+      {
+        algorithm: 'HS256',
+        issuer: 'moxy-play-api',
+        audience: 'moxy-play-client',
+        expiresIn: env.SESSION_EXPIRY_SECONDS,
+      }
+    );
+  }
 
   // POST /api/v1/auth/telegram
   fastify.post<{ Body: { initData?: string } }>('/telegram', async (request, reply) => {
@@ -164,28 +201,106 @@ export const authRoutes: FastifyPluginAsync<{ playerRepo?: IPlayerRepository }> 
 
     // Bootstrap or retrieve persistent player account in database
     const { player, isNew } = await repo.bootstrapPlayer(validation.user);
-
-    const token = jwt.sign(
-      {
-        sub: player.id,
-        username: player.telegramUsername,
-        displayName: player.displayName,
-        status: player.status,
-      },
-      env.JWT_SECRET,
-      {
-        algorithm: 'HS256',
-        issuer: 'moxy-play-api',
-        audience: 'moxy-play-client',
-        expiresIn: env.SESSION_EXPIRY_SECONDS,
-      }
-    );
+    const token = signAccessToken(player, false);
+    const { refreshToken } = await sessionRepo.createSession({ userId: player.id });
 
     return reply.status(200).send({
       token,
+      refreshToken,
+      expiresIn: env.SESSION_EXPIRY_SECONDS,
       user: toPlayerProfileDto(player),
       isNew,
     });
+  });
+
+  // POST /api/v1/auth/refresh — Rotate single-use refresh token and issue fresh session JWT
+  fastify.post('/refresh', async (request, reply) => {
+    const parsed = refreshBodySchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send({
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'A valid refreshToken is required',
+        },
+      });
+    }
+
+    const rotated = await sessionRepo.rotateSession({
+      refreshToken: parsed.data.refreshToken,
+    });
+
+    if (!rotated.success || !rotated.userId || !rotated.newRefreshToken) {
+      const code =
+        rotated.errorCode === 'TOKEN_REUSED'
+          ? 'AUTH_REFRESH_REUSE_DETECTED'
+          : rotated.errorCode === 'SESSION_EXPIRED'
+            ? 'AUTH_SESSION_EXPIRED'
+            : rotated.errorCode === 'SESSION_REVOKED'
+              ? 'AUTH_SESSION_REVOKED'
+              : 'AUTH_INVALID_REFRESH_TOKEN';
+      return reply.status(401).send({
+        error: {
+          code,
+          message: 'Session refresh failed; please re-authenticate',
+        },
+      });
+    }
+
+    const player = await repo.findById(rotated.userId);
+    if (!player || ['SUSPENDED', 'DELETION_PENDING', 'DELETED'].includes(player.status)) {
+      await sessionRepo.revokeAllUserSessions(rotated.userId);
+      return reply.status(403).send({
+        error: {
+          code: 'ACCOUNT_RESTRICTED',
+          message: 'Account is not eligible for session refresh',
+        },
+      });
+    }
+
+    const token = signAccessToken(player, false);
+    return reply.status(200).send({
+      token,
+      refreshToken: rotated.newRefreshToken,
+      expiresIn: env.SESSION_EXPIRY_SECONDS,
+      user: toPlayerProfileDto(player),
+    });
+  });
+
+  // POST /api/v1/auth/logout — Revoke current refresh token family or all user sessions
+  fastify.post('/logout', async (request, reply) => {
+    const parsed = logoutBodySchema.safeParse(request.body ?? {});
+    if (!parsed.success) {
+      return reply.status(400).send({
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'Invalid logout request',
+        },
+      });
+    }
+
+    let revoked = false;
+    if (parsed.data.refreshToken) {
+      revoked = await sessionRepo.revokeSessionByRefreshToken(parsed.data.refreshToken);
+    }
+
+    const authHeader = request.headers.authorization;
+    if (parsed.data.revokeAll && authHeader?.startsWith('Bearer ')) {
+      try {
+        const decoded = jwt.verify(authHeader.slice(7).trim(), env.JWT_SECRET, {
+          algorithms: ['HS256'],
+          issuer: 'moxy-play-api',
+          audience: 'moxy-play-client',
+        }) as { sub?: string };
+        if (decoded.sub) {
+          await sessionRepo.revokeAllUserSessions(decoded.sub);
+          revoked = true;
+        }
+      } catch {
+        // Ignore expired/invalid access token when revoking by refresh token
+      }
+    }
+
+    return reply.status(200).send({ success: true, revoked });
   });
 
   // POST /api/v1/auth/dev-mock
@@ -213,26 +328,13 @@ export const authRoutes: FastifyPluginAsync<{ playerRepo?: IPlayerRepository }> 
     const selectedTelegramUser = mockTelegramUsers[mockUserIndex - 1] ?? mockTelegramUsers[0]!;
 
     const { player, isNew } = await repo.bootstrapPlayer(selectedTelegramUser);
-
-    const token = jwt.sign(
-      {
-        sub: player.id,
-        username: player.telegramUsername,
-        displayName: player.displayName,
-        status: player.status,
-        isDevMock: true,
-      },
-      env.JWT_SECRET,
-      {
-        algorithm: 'HS256',
-        issuer: 'moxy-play-api',
-        audience: 'moxy-play-client',
-        expiresIn: env.SESSION_EXPIRY_SECONDS,
-      }
-    );
+    const token = signAccessToken(player, true);
+    const { refreshToken } = await sessionRepo.createSession({ userId: player.id });
 
     return reply.status(200).send({
       token,
+      refreshToken,
+      expiresIn: env.SESSION_EXPIRY_SECONDS,
       user: toPlayerProfileDto(player),
       isNew,
       isDevMock: true,
