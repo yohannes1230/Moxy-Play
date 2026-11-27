@@ -205,7 +205,7 @@ export const matches = pgTable(
     stateVersion: integer('state_version').notNull().default(0),
     activeDeadlineAt: timestamp('active_deadline_at', { withTimezone: true }),
     status: text('status', {
-      enum: ['IN_PROGRESS', 'COMPLETED', 'ABANDONED', 'DISPUTED'],
+      enum: ['IN_PROGRESS', 'COMPLETED', 'ABANDONED', 'DISPUTED', 'FAILED_ACTIVATION'],
     })
       .notNull()
       .default('IN_PROGRESS'),
@@ -218,7 +218,7 @@ export const matches = pgTable(
     index('idx_matches_game_id').on(table.gameId),
     check(
       'chk_matches_status',
-      sql`${table.status} IN ('IN_PROGRESS', 'COMPLETED', 'ABANDONED', 'DISPUTED')`
+      sql`${table.status} IN ('IN_PROGRESS', 'COMPLETED', 'ABANDONED', 'DISPUTED', 'FAILED_ACTIVATION')`
     ),
     check('chk_matches_state_version', sql`${table.stateVersion} >= 0`),
   ]

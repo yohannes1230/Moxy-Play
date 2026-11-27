@@ -9,7 +9,7 @@ import {
   createTimerQueue,
   createTimerWorker,
   createMatchTimeoutHandler,
-  reconcileMissingDeadlines,
+  PeriodicDeadlineReconciler,
   BullMQWorkerTimerScheduler,
 } from './queues/timers.js';
 import { createReadyCheckWorker } from './queues/readyCheck.js';
@@ -44,15 +44,20 @@ async function main() {
     console.log(`[TimerWorker] Job ${job.id} completed`);
   });
 
-  // Startup deadline reconciliation: recover any active matches with missing timer jobs
-  if (env.DATABASE_URL) {
-    try {
-      const recon = await reconcileMissingDeadlines({ matchRepo, timerScheduler });
-      console.log('[TimerWorker:Reconciliation] Startup summary:', recon);
-    } catch (err) {
-      console.error('[TimerWorker:Reconciliation] Startup reconciliation error:', err);
-    }
-  }
+  // Startup & periodic deadline reconciliation: recover active matches with missing timer jobs
+  const reconcileIntervalMs = Math.max(
+    1000,
+    Number(process.env.RECONCILE_INTERVAL_MS || 30_000) || 30_000
+  );
+  const reconciler = env.DATABASE_URL
+    ? new PeriodicDeadlineReconciler({
+        matchRepo,
+        timerScheduler,
+        intervalMs: reconcileIntervalMs,
+        runOnStart: true,
+      })
+    : null;
+  reconciler?.start();
 
   const readyCheckWorker = createReadyCheckWorker(env.REDIS_URL, async (data, cancelled) => {
     console.log(
@@ -70,6 +75,9 @@ async function main() {
 
   const shutdown = async () => {
     console.log('Shutting down BullMQ workers...');
+    if (reconciler) {
+      await reconciler.stop();
+    }
     await Promise.all([
       timerWorker.close(),
       readyCheckWorker.close(),

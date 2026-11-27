@@ -1,4 +1,4 @@
-import { eq, and, asc, desc } from 'drizzle-orm';
+import { eq, and, asc, desc, inArray } from 'drizzle-orm';
 import postgres from 'postgres';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
@@ -128,6 +128,9 @@ export async function ensureCanonicalGames(
   }
 }
 
+export type MatchLifecycleStatus =
+  'IN_PROGRESS' | 'COMPLETED' | 'ABANDONED' | 'DISPUTED' | 'FAILED_ACTIVATION';
+
 export interface MatchRecord {
   id: string;
   roomId: string;
@@ -135,7 +138,7 @@ export interface MatchRecord {
   rulesetVersion: string;
   stateVersion: number;
   activeDeadlineAt: Date | null;
-  status: 'IN_PROGRESS' | 'COMPLETED' | 'ABANDONED' | 'DISPUTED';
+  status: MatchLifecycleStatus;
   result: unknown | null;
   startedAt: Date;
   endedAt: Date | null;
@@ -207,9 +210,11 @@ export interface IMatchRepository {
   updateMatchStatus(
     id: string,
     stateVersion: number,
-    status: 'IN_PROGRESS' | 'COMPLETED' | 'ABANDONED' | 'DISPUTED',
+    status: MatchLifecycleStatus,
     result?: unknown
   ): Promise<void>;
+  markActivationFailed?(id: string, errorMessage: string): Promise<boolean>;
+  cleanupOrphanedFailedActivations?(): Promise<number>;
   updateDeadline(id: string, deadlineAt: Date | null): Promise<void>;
 }
 
@@ -492,7 +497,7 @@ export class PostgresMatchRepository implements IMatchRepository {
   public async updateMatchStatus(
     id: string,
     stateVersion: number,
-    status: 'IN_PROGRESS' | 'COMPLETED' | 'ABANDONED' | 'DISPUTED',
+    status: MatchLifecycleStatus,
     result?: unknown
   ): Promise<void> {
     await this.db
@@ -504,6 +509,85 @@ export class PostgresMatchRepository implements IMatchRepository {
         endedAt: status !== 'IN_PROGRESS' ? new Date() : null,
       })
       .where(eq(schema.matches.id, id));
+  }
+
+  public async markActivationFailed(id: string, errorMessage: string): Promise<boolean> {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    return await this.db.transaction(async (tx: any) => {
+      const updated = await tx
+        .update(schema.matches)
+        .set({
+          status: 'FAILED_ACTIVATION',
+          activeDeadlineAt: null,
+          endedAt: new Date(),
+          result: {
+            reason: 'INITIAL_TIMER_SCHEDULING_FAILED',
+            error: errorMessage,
+            failedAtMs: Date.now(),
+          },
+        })
+        .where(
+          and(
+            eq(schema.matches.id, id),
+            eq(schema.matches.status, 'IN_PROGRESS'),
+            eq(schema.matches.stateVersion, 0)
+          )
+        )
+        .returning({ id: schema.matches.id, roomId: schema.matches.roomId });
+
+      if (!Array.isArray(updated) || updated.length !== 1) {
+        return false;
+      }
+
+      const roomId = updated[0]?.roomId;
+      if (roomId) {
+        await tx
+          .update(schema.rooms)
+          .set({ status: 'CANCELLED', endedAt: new Date() })
+          .where(
+            and(
+              eq(schema.rooms.id, roomId),
+              inArray(schema.rooms.status, ['WAITING', 'READY', 'IN_PROGRESS'])
+            )
+          );
+      }
+
+      return true;
+    });
+  }
+
+  public async cleanupOrphanedFailedActivations(): Promise<number> {
+    const cancelledRooms = await this.db
+      .select({ id: schema.rooms.id })
+      .from(schema.rooms)
+      .where(inArray(schema.rooms.status, ['CANCELLED', 'EXPIRED']));
+
+    if (!Array.isArray(cancelledRooms) || cancelledRooms.length === 0) {
+      return 0;
+    }
+
+    const cancelledRoomIds = cancelledRooms.map((r: { id: string }) => r.id);
+    const updated = await this.db
+      .update(schema.matches)
+      .set({
+        status: 'FAILED_ACTIVATION',
+        activeDeadlineAt: null,
+        endedAt: new Date(),
+        result: {
+          reason: 'ORPHANED_CANCELLED_ROOM_ACTIVATION',
+          failedAtMs: Date.now(),
+        },
+      })
+      .where(
+        and(
+          eq(schema.matches.status, 'IN_PROGRESS'),
+          eq(schema.matches.stateVersion, 0),
+          inArray(schema.matches.roomId, cancelledRoomIds)
+        )
+      )
+      .returning({ id: schema.matches.id });
+
+    return Array.isArray(updated) ? updated.length : 0;
   }
 
   public async updateDeadline(id: string, deadlineAt: Date | null): Promise<void> {
@@ -714,7 +798,7 @@ export class InMemoryMatchRepository implements IMatchRepository {
   public async updateMatchStatus(
     id: string,
     stateVersion: number,
-    status: 'IN_PROGRESS' | 'COMPLETED' | 'ABANDONED' | 'DISPUTED',
+    status: MatchLifecycleStatus,
     result?: unknown
   ): Promise<void> {
     const match = this.matches.get(id);
@@ -726,6 +810,26 @@ export class InMemoryMatchRepository implements IMatchRepository {
         match.endedAt = new Date();
       }
     }
+  }
+
+  public async markActivationFailed(id: string, errorMessage: string): Promise<boolean> {
+    const match = this.matches.get(id);
+    if (!match || match.status !== 'IN_PROGRESS' || match.stateVersion !== 0) {
+      return false;
+    }
+    match.status = 'FAILED_ACTIVATION';
+    match.activeDeadlineAt = null;
+    match.endedAt = new Date();
+    match.result = {
+      reason: 'INITIAL_TIMER_SCHEDULING_FAILED',
+      error: errorMessage,
+      failedAtMs: Date.now(),
+    };
+    return true;
+  }
+
+  public async cleanupOrphanedFailedActivations(): Promise<number> {
+    return 0;
   }
 
   public async updateDeadline(id: string, deadlineAt: Date | null): Promise<void> {

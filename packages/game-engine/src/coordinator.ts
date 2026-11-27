@@ -39,6 +39,7 @@ export class MultiGameMatchCoordinator {
   private readonly matchRepo: IMatchRepository;
   private readonly timerScheduler?: IMatchTimerScheduler;
   private readonly restoreFailureCodes = new Map<string, string>();
+  private readonly pendingActivationCleanups = new Map<string, string>();
 
   constructor(matchRepo?: IMatchRepository, timerScheduler?: IMatchTimerScheduler) {
     this.matchRepo = matchRepo || new InMemoryMatchRepository();
@@ -278,9 +279,41 @@ export class MultiGameMatchCoordinator {
     };
     this.matches.set(matchId, entry);
 
-    await this.syncDeadlineTimer(entry, { throwOnScheduleFailure: true });
+    try {
+      await this.syncDeadlineTimer(entry, { throwOnScheduleFailure: true });
+    } catch (scheduleErr) {
+      this.matches.delete(matchId);
+      const errMsg = scheduleErr instanceof Error ? scheduleErr.message : String(scheduleErr);
+      try {
+        await this.matchRepo.markActivationFailed?.(matchId, errMsg);
+      } catch (cleanupErr) {
+        this.pendingActivationCleanups.set(matchId, errMsg);
+        console.error(
+          `[MatchCoordinator:ActivationCleanupDeferred] Failed to mark match ${matchId} as FAILED_ACTIVATION (will retry):`,
+          cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr)
+        );
+      }
+      throw scheduleErr;
+    }
 
     return state;
+  }
+
+  public async retryPendingActivationCleanups(): Promise<number> {
+    let cleaned = 0;
+    for (const [matchId, reason] of this.pendingActivationCleanups.entries()) {
+      try {
+        const updated = await this.matchRepo.markActivationFailed?.(matchId, reason);
+        this.pendingActivationCleanups.delete(matchId);
+        if (updated) cleaned++;
+      } catch (err) {
+        console.warn(
+          `[MatchCoordinator:ActivationCleanupRetryFailed] Match ${matchId} cleanup still pending:`,
+          err instanceof Error ? err.message : String(err)
+        );
+      }
+    }
+    return cleaned;
   }
 
   public getMatch(matchId: string): ActiveMatchEntry | undefined {
@@ -417,6 +450,11 @@ export class MultiGameMatchCoordinator {
         };
         state = engine.reduce(state, envelope);
       }
+    }
+
+    // Ensure durable terminal/failed-activation status is reflected in restored state
+    if (matchRecord.status !== 'IN_PROGRESS' && state && typeof state === 'object') {
+      state = { ...state, status: matchRecord.status };
     }
 
     const resolvedPlayers: readonly PlayerRef[] =
@@ -652,6 +690,15 @@ export class MultiGameMatchCoordinator {
     const { engine } = entry;
     const currentState = entry.state;
 
+    if (currentState.status === 'FAILED_ACTIVATION') {
+      return {
+        success: false,
+        permanent: true,
+        errorCode: 'MATCH_FAILED_ACTIVATION',
+        errorMessage: `Match ${matchId} failed initial activation and cannot process timeouts`,
+      };
+    }
+
     // Prevent duplicate or stale timeouts
     if (currentState.status !== 'IN_PROGRESS' || currentState.stateVersion !== turnVersion) {
       return {
@@ -697,6 +744,7 @@ export class MultiGameMatchCoordinator {
     };
 
     // 2. Execute reducer BEFORE attempting to persist event; if reducer fails, do not persist!
+    // Deterministic reducer / invalid-state failures are permanent (do not retry indefinitely).
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     let nextState: any;
     try {
@@ -704,6 +752,7 @@ export class MultiGameMatchCoordinator {
     } catch (err: unknown) {
       return {
         success: false,
+        permanent: true,
         errorCode: 'REDUCER_ERROR',
         errorMessage: err instanceof Error ? err.message : 'Timeout reducer execution failed',
       };
@@ -777,13 +826,14 @@ export interface DeadlineReconciliationResult {
   alreadyScheduled: number;
   scheduled: number;
   completedSkipped: number;
+  failedActivationCleaned: number;
   rejected: number;
 }
 
 /**
- * Scans active IN_PROGRESS matches in PostgreSQL, reconstructs authoritative state
- * from snapshots/events, checks whether the required BullMQ timer job exists, and
- * schedules missing jobs without creating duplicates or inventing deadlines.
+ * Scans active IN_PROGRESS matches in PostgreSQL, cleans up any orphaned failed activations,
+ * reconstructs authoritative state from snapshots/events, checks whether the required BullMQ
+ * timer job exists, and schedules missing jobs without creating duplicates.
  */
 export async function reconcileMissingDeadlines(params: {
   matchRepo: IMatchRepository;
@@ -792,6 +842,9 @@ export async function reconcileMissingDeadlines(params: {
 }): Promise<DeadlineReconciliationResult> {
   const coordinator =
     params.coordinator || new MultiGameMatchCoordinator(params.matchRepo, params.timerScheduler);
+
+  const retriedCleanups = await coordinator.retryPendingActivationCleanups();
+  const orphanedCleaned = (await params.matchRepo.cleanupOrphanedFailedActivations?.()) ?? 0;
   const activeMatches = await params.matchRepo.listActiveMatches();
 
   const summary: DeadlineReconciliationResult = {
@@ -799,6 +852,7 @@ export async function reconcileMissingDeadlines(params: {
     alreadyScheduled: 0,
     scheduled: 0,
     completedSkipped: 0,
+    failedActivationCleaned: retriedCleanups + orphanedCleaned,
     rejected: 0,
   };
 

@@ -3,9 +3,9 @@
 ## Game UI & Frontend Integration: Remediation, Interactive Mini App Views, Server-Authoritative Lifecycle & Full Quality Verification
 
 **Document Reference:** `docs/STAGE_7_COMPLETION_REPORT.md`  
-**Date:** 26 November 2026  
+**Date:** 27 November 2026  
 **Git Branch:** `feature/stage-7-game-ui-frontend`  
-**Base Commit:** `ab0d0e6`  
+**Base Commit:** `dac5452`  
 **Controlling Specification:** `MOXY_PLAY_ANTIGRAVITY_SPEC.md` (v1.4)  
 **Status:** IMPLEMENTED & LOCALLY VERIFIED — FINAL ACCEPTANCE PENDING INDEPENDENT OWNER SOURCE REVIEW
 
@@ -383,8 +383,9 @@ With all Stage 7 persistence, timeout durability, terminal-state atomicity, and 
 - [x] **Spectator vs Player Channels:** Spectator masked states to rooms, individualized states to user channels.
 - [x] **BullMQ End-to-End Timeout Execution (`ADR-034`):** `BullMQMatchTimerScheduler`, `apps/worker` `createMatchTimeoutHandler`, Redis pub/sub `MATCH_EVENTS_CHANNEL`, and Socket.IO masked broadcast verified (`bullmqTimeout.integration.test.ts` 2/2 live on PG 16.15 & Redis 7.4.12).
 - [x] **Strict Canonical Recovery (`restoreMatch`):** Removed `'xo'` fallback; unknown canonical `gameId`s fail safely without registering in-memory matches (`canonicalIdentity.test.ts` 7/7).
-- [x] **BullMQ Reliability, Retry & Reconciliation (`ADR-035`):** Recoverable deadline scheduling (`startMatch` fails closed, post-move preserves committed action), bounded exponential retry (`attempts: 5`, `removeOnFail: false`, `UnrecoverableError` for invalid/unsupported/policy-mismatch), and `reconcileMissingDeadlines()` verified (`bullmqReliability.integration.test.ts` 2/2 live on PG 16.15 & Redis 7.4.12).
-- [x] **Quality Gates:** 357/357 tests passed (0 skipped, 0 failures across 48 test suites on live PG 16.15 & Redis 7.4.12), 750/750 headless simulations passed (0 drift), 0 lint errors/warnings, 0 secrets.
+- [x] **BullMQ Reliability, Retry & Reconciliation (`ADR-035`):** Recoverable deadline scheduling (`startMatch` fails closed, post-move preserves committed action), bounded exponential retry (`attempts: 5`, `removeOnFail: false`, `UnrecoverableError` for invalid/unsupported/policy-mismatch/reducer-error), and `reconcileMissingDeadlines()` verified (`bullmqReliability.integration.test.ts` 3/3 live on PG 16.15 & Redis 7.4.12).
+- [x] **Failed-Activation Lifecycle, Periodic Reconciliation & Permanent Reducer Classification (`ADR-036`):** Drizzle migration `0006_match_failed_activation_status.sql` (`FAILED_ACTIVATION` status), atomic match+room cleanup (`markActivationFailed`), PG outage retry (`retryPendingActivationCleanups` + `cleanupOrphanedFailedActivations`), `FAILED_ACTIVATION` timeout blocking, `PeriodicDeadlineReconciler` (`RECONCILE_INTERVAL_MS=30000`) in `apps/worker` (`periodicReconciler.integration.test.ts` 2/2 live on PG 16.15 & Redis 7.4.12), and `REDUCER_ERROR` `permanent: true` classification.
+- [x] **Quality Gates:** 360/360 tests passed (0 skipped, 0 failures across 49 test suites on live PG 16.15 & Redis 7.4.12), 750/750 headless simulations passed (0 drift), 0 lint errors/warnings, 0 secrets.
 - [x] **Monetization Restrictions:** Hard-disabled (`MVP_MONETIZATION_ENABLED = false`).
 
 **Pending Independent Source Review Before Stage 8 Authorization.**

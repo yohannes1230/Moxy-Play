@@ -1,7 +1,11 @@
 import { Queue, Worker, UnrecoverableError, type Job } from 'bullmq';
 import { z } from 'zod';
 import { loadEnv } from '@moxy-play/config';
-import { type IMatchTimerScheduler, type MatchTimerScheduleInput } from '@moxy-play/shared';
+import {
+  type IMatchRepository,
+  type IMatchTimerScheduler,
+  type MatchTimerScheduleInput,
+} from '@moxy-play/shared';
 import {
   createMatchTimeoutHandler,
   reconcileMissingDeadlines,
@@ -201,4 +205,94 @@ export function createTimerWorker(
   });
 
   return worker;
+}
+
+export interface PeriodicReconcilerOptions {
+  matchRepo: IMatchRepository;
+  timerScheduler: IMatchTimerScheduler;
+  intervalMs?: number;
+  runOnStart?: boolean;
+  onReconciled?: (result: DeadlineReconciliationResult) => void;
+  onError?: (err: unknown) => void;
+}
+
+export class PeriodicDeadlineReconciler {
+  private readonly matchRepo: IMatchRepository;
+  private readonly timerScheduler: IMatchTimerScheduler;
+  private readonly intervalMs: number;
+  private readonly runOnStart: boolean;
+  private readonly onReconciled?: (result: DeadlineReconciliationResult) => void;
+  private readonly onError?: (err: unknown) => void;
+
+  private timer: NodeJS.Timeout | null = null;
+  private inFlight: Promise<DeadlineReconciliationResult | null> | null = null;
+  private stopped = false;
+
+  constructor(options: PeriodicReconcilerOptions) {
+    this.matchRepo = options.matchRepo;
+    this.timerScheduler = options.timerScheduler;
+    this.intervalMs = options.intervalMs ?? 30_000;
+    this.runOnStart = options.runOnStart ?? true;
+    this.onReconciled = options.onReconciled;
+    this.onError = options.onError;
+  }
+
+  public start(): void {
+    this.stopped = false;
+    if (this.runOnStart) {
+      void this.runOnce();
+    }
+    if (!this.timer) {
+      this.timer = setInterval(() => {
+        void this.runOnce();
+      }, this.intervalMs);
+    }
+  }
+
+  public async runOnce(): Promise<DeadlineReconciliationResult | null> {
+    if (this.stopped || this.inFlight) {
+      return null;
+    }
+
+    const task = (async () => {
+      try {
+        const result = await reconcileMissingDeadlines({
+          matchRepo: this.matchRepo,
+          timerScheduler: this.timerScheduler,
+        });
+        console.log(
+          `[TimerWorker:Reconciliation] scanned=${result.scanned} alreadyScheduled=${result.alreadyScheduled} scheduled=${result.scheduled} completedSkipped=${result.completedSkipped} failedActivationCleaned=${result.failedActivationCleaned} rejected=${result.rejected}`
+        );
+        this.onReconciled?.(result);
+        return result;
+      } catch (err) {
+        console.error(
+          '[TimerWorker:ReconciliationError] Infrastructure error during deadline reconciliation (worker remains active):',
+          err instanceof Error ? err.message : String(err)
+        );
+        this.onError?.(err);
+        return null;
+      } finally {
+        this.inFlight = null;
+      }
+    })();
+
+    this.inFlight = task;
+    return await task;
+  }
+
+  public isRunning(): boolean {
+    return this.timer !== null && !this.stopped;
+  }
+
+  public async stop(): Promise<void> {
+    this.stopped = true;
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
+    if (this.inFlight) {
+      await this.inFlight;
+    }
+  }
 }

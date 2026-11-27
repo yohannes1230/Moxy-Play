@@ -393,6 +393,25 @@
 
 ---
 
+### ADR-036: Failed-Activation Lifecycle Isolation, Periodic Deadline Reconciliation & Permanent Reducer Classification
+
+- **Status:** ACCEPTED & IMPLEMENTED
+- **Date:** 2026-11-27
+- **Context:** Independent review of `MoxyPlay_Review(20261126-205127).zip` identified three remaining lifecycle and reliability gaps: (1) failed initial `startMatch()` activations persisted an `IN_PROGRESS` row in PostgreSQL before throwing on Redis scheduling failure, allowing `reconcileMissingDeadlines()` to treat them as active matches; (2) `reconcileMissingDeadlines()` ran only once at worker startup; and (3) deterministic `REDUCER_ERROR` failures in `applyTimeout()` were retried instead of being isolated as permanent.
+- **Decision:**
+  1. **Explicit `FAILED_ACTIVATION` Lifecycle State (`0006_match_failed_activation_status.sql`):**
+     - Added `'FAILED_ACTIVATION'` to `matches.status` and `chk_matches_status`.
+     - `MultiGameMatchCoordinator.startMatch()` calls `matchRepo.markActivationFailed(matchId, errMsg)` on initial `TIMER_SCHEDULING_FAILED`, atomically transitioning the match to `FAILED_ACTIVATION` and cancelling its associated room in one PostgreSQL transaction.
+     - Temporary PG outages during `markActivationFailed()` are queued in `pendingActivationCleanups` and retried via `retryPendingActivationCleanups()`, alongside `cleanupOrphanedFailedActivations()` (reconciling orphaned `state_version = 0` `IN_PROGRESS` matches on `CANCELLED`/`EXPIRED` rooms).
+     - `restoreMatch()` enforces `matchRecord.status` onto replayed state, `reconcileMissingDeadlines()` ignores `FAILED_ACTIVATION` matches, and `applyTimeout()` rejects timeouts on `FAILED_ACTIVATION` with `permanent: true` (`MATCH_FAILED_ACTIVATION`).
+  2. **Periodic Deadline Reconciliation (`PeriodicDeadlineReconciler` in `apps/worker`):**
+     - Added `PeriodicDeadlineReconciler` configured via `RECONCILE_INTERVAL_MS` (default `30_000` ms) with an in-flight non-overlap guard, structured result logging, resilience across temporary PostgreSQL/Redis outages without restarting the worker, and clean `await reconciler.stop()` shutdown.
+  3. **Permanent Reducer Classification:**
+     - `MultiGameMatchCoordinator.applyTimeout()` returns `permanent: true` for `REDUCER_ERROR` so `createMatchTimeoutHandler` throws `PermanentTimeoutError` -> BullMQ `UnrecoverableError` on attempt 1.
+- **Specification Reference:** Spec v1.4 §10.2, §10.4, §10.6A, §11.1
+
+---
+
 ## 2. Proposed Architectural Enhancements (Pending Staged Approval)
 
 _The following items are proposals for future phases. They are NOT active requirements for the MVP launch._

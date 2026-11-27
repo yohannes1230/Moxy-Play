@@ -268,6 +268,24 @@ describe(
         expect(cancelled.reason).toBe('INITIALIZATION_FAILED');
         expect(matchReadyEmitted).toBe(false);
         expect(readyCoordinator.getMatch(failedInitMatchId)).toBeUndefined();
+
+        // Persisted match in PostgreSQL 16 must be marked FAILED_ACTIVATION and ignored by reconciliation
+        const failedDbMatch = await matchRepo.getMatch(failedInitMatchId);
+        expect(failedDbMatch?.status).toBe('FAILED_ACTIVATION');
+        expect(failedDbMatch?.roomId).toBeTruthy();
+        const failedDbRoom = failedDbMatch?.roomId
+          ? await roomRepo.getRoomById(failedDbMatch.roomId)
+          : null;
+        expect(failedDbRoom?.status).toBe('CANCELLED');
+        if (failedDbMatch?.roomId) createdRoomIds.push(failedDbMatch.roomId);
+
+        await reconcileMissingDeadlines({
+          matchRepo,
+          timerScheduler: new BullMQMatchTimerScheduler(queue),
+        });
+        expect(
+          await new BullMQMatchTimerScheduler(queue).hasTimer(failedInitMatchId, 'deadline-0', 0)
+        ).toBe(false);
       } finally {
         socket1.disconnect();
         socket2.disconnect();
@@ -285,6 +303,7 @@ describe(
       createdRoomIds.push(roomRes.room.id);
 
       let failNextSchedule = false;
+      let matchScheduleCount = 0;
       const realScheduler = new BullMQMatchTimerScheduler(queue, {
         attempts: 3,
         backoffDelayMs: 50,
@@ -293,6 +312,9 @@ describe(
         scheduleTimer: async (input) => {
           if (failNextSchedule) {
             throw new Error('REDIS_TRANSIENT_OUTAGE');
+          }
+          if (input.matchId === matchId) {
+            matchScheduleCount++;
           }
           await realScheduler.scheduleTimer(input);
         },
@@ -334,19 +356,21 @@ describe(
 
       // Restore Redis & run reconciliation -> schedules missing job without duplicating
       failNextSchedule = false;
+      const countBeforeRecon = matchScheduleCount;
       const recon1 = await reconcileMissingDeadlines({
         matchRepo,
-        timerScheduler: realScheduler,
+        timerScheduler: flakyScheduler,
       });
       expect(recon1.scheduled).toBeGreaterThanOrEqual(1);
+      expect(matchScheduleCount).toBe(countBeforeRecon + 1);
       expect(await realScheduler.hasTimer(matchId, 'deadline-1', 1)).toBe(true);
 
-      // Second reconciliation pass must NOT create duplicate jobs
+      // Second reconciliation pass must NOT create duplicate jobs for this match
       const recon2 = await reconcileMissingDeadlines({
         matchRepo,
-        timerScheduler: realScheduler,
+        timerScheduler: flakyScheduler,
       });
-      expect(recon2.scheduled).toBe(0);
+      expect(matchScheduleCount).toBe(countBeforeRecon + 1);
       expect(recon2.alreadyScheduled).toBeGreaterThanOrEqual(1);
 
       // Clean up jobs for this test
@@ -555,6 +579,205 @@ describe(
         socket1.disconnect();
         socket2.disconnect();
         await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    });
+
+    it('Failed Activation Lifecycle & Permanent Reducer Classification: cleans up failed activations across PG outages, blocks timeouts on FAILED_ACTIVATION, and classifies REDUCER_ERROR as permanent UnrecoverableError', async () => {
+      const players = [
+        { id: testUserId1, seat: 0, displayName: 'Reliable Player 1' },
+        { id: testUserId2, seat: 1, displayName: 'Reliable Player 2' },
+      ];
+
+      // 1. Create an unrelated normal active match that must remain untouched by failed-activation cleanup
+      const activeRoomRes = await roomRepo.createRoom({
+        gameId: KNOWN_GAMES.xo.id,
+        hostUserId: testUserId1,
+        visibility: 'PUBLIC',
+        maxPlayers: 2,
+      });
+      createdRoomIds.push(activeRoomRes.room.id);
+      const activeMatchId = '40404040-0000-4000-8000-000000000003';
+      createdMatchIds.push(activeMatchId);
+
+      const realScheduler = new BullMQMatchTimerScheduler(queue, {
+        attempts: 5,
+        backoffDelayMs: 50,
+      });
+      const activeCoordinator = new MultiGameMatchCoordinator(matchRepo, realScheduler);
+      await activeCoordinator.startMatch({
+        matchId: activeMatchId,
+        gameSlug: 'xo',
+        roomId: activeRoomRes.room.id,
+        gameId: KNOWN_GAMES.xo.id,
+        players,
+        turnTimeoutSeconds: 10,
+      });
+
+      // 2. Simulate failed initial scheduling + temporary PostgreSQL outage during markActivationFailed
+      const failedRoomRes = await roomRepo.createRoom({
+        gameId: KNOWN_GAMES.xo.id,
+        hostUserId: testUserId1,
+        visibility: 'PUBLIC',
+        maxPlayers: 2,
+      });
+      createdRoomIds.push(failedRoomRes.room.id);
+      const failedMatchId = '40404040-0000-4000-8000-000000000004';
+      createdMatchIds.push(failedMatchId);
+
+      const downScheduler: IMatchTimerScheduler = {
+        scheduleTimer: async () => {
+          throw new Error('REDIS_DOWN_ON_INIT');
+        },
+        cancelTimer: async () => {},
+        hasTimer: async () => false,
+      };
+
+      const originalMarkFailed = matchRepo.markActivationFailed.bind(matchRepo);
+      let failMarkCalls = 0;
+      matchRepo.markActivationFailed = async () => {
+        failMarkCalls++;
+        throw new Error('PG_TEMP_OUTAGE_DURING_CLEANUP');
+      };
+
+      const failingCoordinator = new MultiGameMatchCoordinator(matchRepo, downScheduler);
+      try {
+        await expect(
+          failingCoordinator.startMatch({
+            matchId: failedMatchId,
+            gameSlug: 'xo',
+            roomId: failedRoomRes.room.id,
+            gameId: KNOWN_GAMES.xo.id,
+            players,
+            turnTimeoutSeconds: 10,
+          })
+        ).rejects.toThrow('TIMER_SCHEDULING_FAILED');
+      } finally {
+        matchRepo.markActivationFailed = originalMarkFailed;
+      }
+
+      expect(failMarkCalls).toBe(1);
+      // Before PG recovery, match is temporarily still IN_PROGRESS in DB
+      expect((await matchRepo.getMatch(failedMatchId))?.status).toBe('IN_PROGRESS');
+
+      // 3. Reconcile once PG recovers: retryPendingActivationCleanups() cleans up failedMatchId,
+      //    marks it FAILED_ACTIVATION, cancels its room, and never schedules a timer for it.
+      const recon = await reconcileMissingDeadlines({
+        matchRepo,
+        timerScheduler: realScheduler,
+        coordinator: failingCoordinator,
+      });
+      expect(recon.failedActivationCleaned).toBeGreaterThanOrEqual(1);
+      expect((await matchRepo.getMatch(failedMatchId))?.status).toBe('FAILED_ACTIVATION');
+      expect((await roomRepo.getRoomById(failedRoomRes.room.id))?.status).toBe('CANCELLED');
+      expect(await realScheduler.hasTimer(failedMatchId, 'deadline-0', 0)).toBe(false);
+
+      // Unrelated active match and its room remain completely unaffected
+      expect((await matchRepo.getMatch(activeMatchId))?.status).toBe('IN_PROGRESS');
+      expect((await roomRepo.getRoomById(activeRoomRes.room.id))?.status).toBe('WAITING');
+
+      // 4. Attempting to applyTimeout() on a FAILED_ACTIVATION match is safely rejected without mutating DB
+      const failedTimeoutRes = await failingCoordinator.applyTimeout({
+        matchId: failedMatchId,
+        deadlineId: 'deadline-0',
+        turnVersion: 0,
+        expectedPolicy: 'FORFEIT',
+      });
+      expect(failedTimeoutRes.success).toBe(false);
+      expect(failedTimeoutRes.permanent).toBe(true);
+      expect(failedTimeoutRes.errorCode).toBe('MATCH_FAILED_ACTIVATION');
+      expect((await matchRepo.getMatch(failedMatchId))?.status).toBe('FAILED_ACTIVATION');
+
+      // 5. Deterministic REDUCER_ERROR in applyTimeout() must classify as permanent UnrecoverableError (1 attempt)
+      const reducerErrRoomRes = await roomRepo.createRoom({
+        gameId: KNOWN_GAMES.xo.id,
+        hostUserId: testUserId1,
+        visibility: 'PUBLIC',
+        maxPlayers: 2,
+      });
+      createdRoomIds.push(reducerErrRoomRes.room.id);
+      const reducerErrMatchId = '40404040-0000-4000-8000-000000000005';
+      createdMatchIds.push(reducerErrMatchId);
+
+      // Persist an IN_PROGRESS XO match with an empty players array so XOEngine.reduce throws deterministically
+      await matchRepo.createMatchWithInitialSnapshot(
+        {
+          id: reducerErrMatchId,
+          roomId: reducerErrRoomRes.room.id,
+          gameId: KNOWN_GAMES.xo.id,
+          rulesetVersion: 'v1',
+          stateVersion: 0,
+        },
+        {
+          matchId: reducerErrMatchId,
+          board: Array(9).fill(null),
+          players: [],
+          currentTurnPlayerId: testUserId1,
+          currentMark: 'X',
+          stateVersion: 0,
+          status: 'IN_PROGRESS',
+          winningLine: null,
+          winnerPlayerId: null,
+          outcome: null,
+          turnTimeoutSeconds: 10,
+          deadlineAtMs: Date.now() - 1000,
+        }
+      );
+
+      const timeoutHandler = createMatchTimeoutHandler({
+        matchRepo,
+        timerScheduler: realScheduler,
+      });
+      let reducerErrorAttempts = 0;
+
+      const worker = new Worker<MatchTimerJobPayload>(
+        queueName,
+        async (job) => {
+          const parsed = testTimerPayloadSchema.safeParse(job.data);
+          if (!parsed.success) {
+            throw new UnrecoverableError('INVALID_PAYLOAD');
+          }
+          if (job.data.matchId === reducerErrMatchId) {
+            reducerErrorAttempts++;
+          }
+          try {
+            await timeoutHandler(parsed.data);
+          } catch (err) {
+            if (err instanceof PermanentTimeoutError) {
+              throw new UnrecoverableError(`${err.errorCode}: ${err.message}`);
+            }
+            throw err;
+          }
+        },
+        {
+          connection: { url: redisUrl, maxRetriesPerRequest: null },
+        }
+      );
+
+      try {
+        const reducerErrJob = await queue.add(
+          'reducer-error-job',
+          {
+            matchId: reducerErrMatchId,
+            deadlineId: 'deadline-0',
+            turnVersion: 0,
+            policy: 'FORFEIT',
+          },
+          {
+            jobId: 'reducer_error_job',
+            attempts: 5,
+            backoff: { type: 'exponential', delay: 50 },
+            removeOnFail: false,
+          }
+        );
+
+        await new Promise((r) => setTimeout(r, 400));
+        expect(reducerErrorAttempts).toBe(1);
+        expect(await reducerErrJob.getState()).toBe('failed');
+        const refreshedJob = await queue.getJob('reducer_error_job');
+        expect(refreshedJob?.failedReason).toContain('REDUCER_ERROR');
+      } finally {
+        await worker.close();
+        await queue.obliterate({ force: true }).catch(() => {});
       }
     });
   }
