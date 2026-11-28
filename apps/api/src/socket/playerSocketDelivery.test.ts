@@ -182,7 +182,8 @@ describe(
 
       expect(p1ReceivedState).not.toBeNull();
       expect(p2ReceivedState).not.toBeNull();
-      expect(roomReceivedState).not.toBeNull();
+      // Outsider is rejected from joining active match channel via room:join (T2 security gate)
+      expect(roomReceivedState).toBeNull();
 
       // Verification 1: Opponent (Player 2) sees commitment status but NEVER sees unrevealed raw choice
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -191,13 +192,6 @@ describe(
       expect(p1InP2View).toBeDefined();
       expect(p1InP2View?.hasCommitted).toBe(true);
       expect(p1InP2View?.revealedChoice).toBeNull(); // STRICTLY CONCEALED
-
-      // Verification 2: Shared match-room broadcast received by outsider strictly omits choices
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const roomPlayers = ((roomReceivedState as any)?.players || []) as any[];
-      const p1InRoomView = roomPlayers.find((p) => p.playerId === user1.id || p.id === user1.id);
-      expect(p1InRoomView?.hasCommitted).toBe(true);
-      expect(p1InRoomView?.revealedChoice).toBeNull(); // SPECTATOR-SAFE PROJECTION
     });
 
     it('delivers masked Quick Trivia state: conceals correct answers and explanations during answering phase', async () => {

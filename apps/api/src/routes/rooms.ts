@@ -1,5 +1,8 @@
+import crypto from 'node:crypto';
 import type { FastifyPluginAsync } from 'fastify';
 import { createRoomSchema, joinRoomSchema, roomInviteQuerySchema } from '@moxy-play/validation';
+import { toSafeRoomDto } from '@moxy-play/shared';
+import { createRateLimiter } from '../utils/rateLimiter.js';
 
 export const KNOWN_GAMES: Record<string, { id: string; slug: string; name: string }> = {
   xo: { id: '10000000-0000-0000-0000-000000000001', slug: 'xo', name: 'XO (Tic-Tac-Toe)' },
@@ -15,6 +18,13 @@ export const KNOWN_GAMES: Record<string, { id: string; slug: string; name: strin
 };
 
 export const roomRoutes: FastPluginAsync = async (app) => {
+  const joinRateLimiter = createRateLimiter({
+    redis: (app as { rateLimitRedis?: import('ioredis').Redis | null }).rateLimitRedis ?? null,
+    windowMs: 60_000,
+    maxAttempts: 10,
+    prefix: 'rooms_join',
+  });
+
   // 1. Create a new room
   app.post(
     '/',
@@ -53,7 +63,7 @@ export const roomRoutes: FastPluginAsync = async (app) => {
         });
 
         return reply.status(201).send({
-          room: result.room,
+          room: toSafeRoomDto(result.room),
           roomCode: result.roomCode,
           inviteToken: result.inviteToken,
         });
@@ -82,7 +92,7 @@ export const roomRoutes: FastPluginAsync = async (app) => {
       try {
         const publicRooms = await app.roomRepo.listPublicRooms(gameSlug);
         return reply.status(200).send({
-          rooms: publicRooms,
+          rooms: publicRooms.map(toSafeRoomDto),
         });
       } catch (err) {
         request.log.error(err, 'Failed to list public rooms');
@@ -103,6 +113,18 @@ export const roomRoutes: FastPluginAsync = async (app) => {
       preHandler: [app.requireActivePlayer],
     },
     async (request, reply) => {
+      const player = request.player!;
+      const userRate = await joinRateLimiter.consume(`user:${player.id}`);
+      const ipRate = await joinRateLimiter.consume(`ip:${request.ip || 'unknown'}`);
+      if (!userRate.allowed || !ipRate.allowed) {
+        return reply.status(429).send({
+          error: {
+            code: 'RATE_LIMITED',
+            message: 'Too many room join attempts. Please wait a minute and try again.',
+          },
+        });
+      }
+
       const parsed = joinRoomSchema.safeParse(request.body);
       if (!parsed.success) {
         return reply.status(400).send({
@@ -114,53 +136,22 @@ export const roomRoutes: FastPluginAsync = async (app) => {
         });
       }
 
-      const player = request.player!;
       const { roomId: reqRoomId, roomCode, inviteToken, password } = parsed.data;
 
-      let targetRoomId = reqRoomId;
-      const authorizedByInviteOrCode = Boolean(roomCode || inviteToken);
-
-      if (!targetRoomId && roomCode) {
-        const found = await app.roomRepo.getRoomByCode(roomCode);
-        if (!found) {
-          return reply.status(404).send({
-            error: {
-              code: 'ROOM_NOT_FOUND',
-              message: 'No active room found with the provided room code',
-            },
-          });
-        }
-        targetRoomId = found.id;
-      } else if (!targetRoomId && inviteToken) {
-        const found = await app.roomRepo.getRoomByInviteToken(inviteToken);
-        if (!found) {
-          return reply.status(404).send({
-            error: {
-              code: 'ROOM_NOT_FOUND',
-              message: 'No active room found with the provided invite token',
-            },
-          });
-        }
-        targetRoomId = found.id;
-      }
-
-      if (!targetRoomId) {
-        return reply.status(400).send({
-          error: {
-            code: 'INVALID_REQUEST',
-            message: 'Must provide roomId, roomCode, or inviteToken',
-          },
-        });
-      }
-
       const joinResult = await app.roomRepo.joinRoom({
-        roomId: targetRoomId,
         userId: player.id,
+        roomId: reqRoomId,
+        roomCode,
+        inviteToken,
         password,
-        authorizedByInviteOrCode,
       });
 
       if (!joinResult.success) {
+        const userHash = crypto.createHash('sha256').update(player.id).digest('hex').slice(0, 12);
+        request.log.warn(
+          { userHash, code: joinResult.error?.code },
+          'Room join attempt rejected'
+        );
         const statusCode =
           joinResult.error?.code === 'ROOM_NOT_FOUND'
             ? 404
@@ -184,7 +175,7 @@ export const roomRoutes: FastPluginAsync = async (app) => {
       return reply.status(200).send({
         success: true,
         seat: joinResult.seat,
-        room: joinResult.room,
+        room: toSafeRoomDto(joinResult.room!),
       });
     }
   );
@@ -222,7 +213,7 @@ export const roomRoutes: FastPluginAsync = async (app) => {
         }
       }
 
-      return reply.status(200).send({ room });
+      return reply.status(200).send({ room: toSafeRoomDto(room) });
     }
   );
 
@@ -252,7 +243,7 @@ export const roomRoutes: FastPluginAsync = async (app) => {
 
       return reply.status(200).send({
         success: true,
-        room: result.room,
+        room: result.room ? toSafeRoomDto(result.room) : undefined,
       });
     }
   );
@@ -284,7 +275,7 @@ export const roomRoutes: FastPluginAsync = async (app) => {
 
       return reply.status(200).send({
         success: true,
-        room: result.room,
+        room: result.room ? toSafeRoomDto(result.room) : undefined,
       });
     }
   );
@@ -317,7 +308,7 @@ export const roomRoutes: FastPluginAsync = async (app) => {
         });
       }
 
-      return reply.status(200).send({ room });
+      return reply.status(200).send({ room: toSafeRoomDto(room) });
     }
   );
 };

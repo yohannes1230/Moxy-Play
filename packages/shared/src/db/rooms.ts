@@ -37,6 +37,13 @@ export interface RoomWithPlayers extends RoomRecord {
   players: RoomPlayerRecord[];
 }
 
+export type SafeRoomDto = Omit<RoomWithPlayers, 'roomCodeHash' | 'inviteTokenHash'>;
+
+export function toSafeRoomDto(room: RoomWithPlayers): SafeRoomDto {
+  const { roomCodeHash: _rc, inviteTokenHash: _it, ...safe } = room;
+  return safe;
+}
+
 export interface CreateRoomResult {
   room: RoomWithPlayers;
   roomCode: string; // Plaintext code returned once to creator
@@ -68,10 +75,11 @@ export interface IRoomRepository {
   getRoomByInviteToken(token: string): Promise<RoomWithPlayers | null>;
 
   joinRoom(params: {
-    roomId: string;
     userId: string;
+    roomId?: string;
+    roomCode?: string;
+    inviteToken?: string;
     password?: string;
-    authorizedByInviteOrCode?: boolean;
   }): Promise<JoinRoomResult>;
 
   leaveRoom(params: { roomId: string; userId: string }): Promise<{
@@ -111,6 +119,13 @@ export function hashToken(token: string): string {
 
 export function hashInviteToken(token: string): string {
   return crypto.createHash('sha256').update(token.trim()).digest('hex');
+}
+
+export function constantTimeHexEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
 }
 
 export function hashRoomPassword(password: string): string {
@@ -264,51 +279,85 @@ export class PostgresRoomRepository implements IRoomRepository {
   }
 
   public async joinRoom(params: {
-    roomId: string;
     userId: string;
+    roomId?: string;
+    roomCode?: string;
+    inviteToken?: string;
     password?: string;
-    authorizedByInviteOrCode?: boolean;
   }): Promise<JoinRoomResult> {
     let assignedSeat: number = -1;
+    let resolvedRoomId = '';
 
     try {
       await this.client.begin(async (sqlTx) => {
-        // 1. Lock room row for update to prevent concurrent race conditions
-        const roomRows = await sqlTx`
-          SELECT * FROM rooms
-          WHERE id = ${params.roomId}
-          FOR UPDATE;
-        `;
+        // 1. Resolve and lock room row FOR UPDATE inside one transaction
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        let roomRows: any[] = [];
+        if (params.roomId) {
+          roomRows = await sqlTx`
+            SELECT * FROM rooms
+            WHERE id = ${params.roomId}
+            FOR UPDATE;
+          `;
+        } else if (params.roomCode) {
+          const codeHash = hashToken(params.roomCode);
+          roomRows = await sqlTx`
+            SELECT * FROM rooms
+            WHERE room_code_hash = ${codeHash}
+            FOR UPDATE;
+          `;
+        } else if (params.inviteToken) {
+          const tokenHash = hashInviteToken(params.inviteToken);
+          roomRows = await sqlTx`
+            SELECT * FROM rooms
+            WHERE invite_token_hash = ${tokenHash}
+            FOR UPDATE;
+          `;
+        } else {
+          throw new Error('INVALID_REQUEST: Must provide roomId, roomCode, or inviteToken');
+        }
 
         if (roomRows.length === 0 || !roomRows[0]) {
           throw new Error('ROOM_NOT_FOUND: The requested room does not exist');
         }
 
         const room = roomRows[0];
+        resolvedRoomId = String(room.id);
 
-        // 2. Lifecycle Checks
+        // 2. Cross-locator consistency & private-room authorization
+        const codeMatched = params.roomCode
+          ? constantTimeHexEqual(hashToken(params.roomCode), String(room.room_code_hash))
+          : false;
+        const tokenMatched = params.inviteToken
+          ? constantTimeHexEqual(hashInviteToken(params.inviteToken), String(room.invite_token_hash))
+          : false;
+
+        if ((params.roomCode && !codeMatched) || (params.inviteToken && !tokenMatched)) {
+          throw new Error(
+            'PRIVATE_ROOM_REQUIRES_INVITE: Invalid or mismatched room authorization locator'
+          );
+        }
+
+        if (room.visibility === 'PRIVATE' && room.host_user_id !== params.userId) {
+          if (!codeMatched && !tokenMatched) {
+            throw new Error(
+              'PRIVATE_ROOM_REQUIRES_INVITE: Joining a private room requires a valid invite token or room code'
+            );
+          }
+        }
+
+        // 3. Lifecycle Checks
         if (room.status !== 'WAITING') {
           throw new Error(`ROOM_NOT_JOINABLE: Room is currently in ${room.status} status`);
         }
 
         if (new Date(room.expires_at).getTime() <= Date.now()) {
           // Auto-expire
-          await sqlTx`UPDATE rooms SET status = 'EXPIRED' WHERE id = ${params.roomId}`;
+          await sqlTx`UPDATE rooms SET status = 'EXPIRED' WHERE id = ${resolvedRoomId}`;
           throw new Error('ROOM_EXPIRED: This room invitation has expired');
         }
 
-        // 2b. Private-room & password authorization checks
-        if (
-          room.visibility === 'PRIVATE' &&
-          !params.authorizedByInviteOrCode &&
-          room.host_user_id !== params.userId
-        ) {
-          throw new Error(
-            'PRIVATE_ROOM_REQUIRES_INVITE: Joining a private room requires an invite token or room code'
-          );
-        }
-
-        if (room.password_hash) {
+        if (room.password_hash && room.host_user_id !== params.userId) {
           if (
             !params.password ||
             !verifyRoomPassword(params.password, String(room.password_hash))
@@ -317,20 +366,20 @@ export class PostgresRoomRepository implements IRoomRepository {
           }
         }
 
-        // 3. Existing Membership Check
+        // 4. Existing Membership Check
         const existingPlayer = await sqlTx`
           SELECT * FROM room_players
-          WHERE room_id = ${params.roomId} AND user_id = ${params.userId} AND status != 'LEFT';
+          WHERE room_id = ${resolvedRoomId} AND user_id = ${params.userId} AND status != 'LEFT';
         `;
 
         if (existingPlayer.length > 0) {
           throw new Error('ALREADY_IN_ROOM: Player is already a member of this room');
         }
 
-        // 4. Capacity & Seat Allocation
+        // 5. Capacity & Seat Allocation
         const currentPlayers = await sqlTx`
           SELECT seat FROM room_players
-          WHERE room_id = ${params.roomId} AND status != 'LEFT'
+          WHERE room_id = ${resolvedRoomId} AND status != 'LEFT'
           ORDER BY seat ASC;
         `;
 
@@ -346,28 +395,28 @@ export class PostgresRoomRepository implements IRoomRepository {
         }
         assignedSeat = freeSeat;
 
-        // 5. Insert player into seat
+        // 6. Insert player into seat
         await sqlTx`
           INSERT INTO room_players (room_id, user_id, seat, status)
-          VALUES (${params.roomId}, ${params.userId}, ${assignedSeat}, 'JOINED')
+          VALUES (${resolvedRoomId}, ${params.userId}, ${assignedSeat}, 'JOINED')
           ON CONFLICT (room_id, user_id) DO UPDATE SET
             seat = ${assignedSeat},
             status = 'JOINED',
             left_at = NULL;
         `;
 
-        // 6. If room reaches capacity, mark status as READY, otherwise stay WAITING; increment room_version
+        // 7. If room reaches capacity, mark status as READY, otherwise stay WAITING; increment room_version
         const nextStatus = currentPlayers.length + 1 >= room.max_players ? 'READY' : 'WAITING';
         await sqlTx`
           UPDATE rooms
           SET 
             status = ${nextStatus},
             room_version = room_version + 1
-          WHERE id = ${params.roomId};
+          WHERE id = ${resolvedRoomId};
         `;
       });
 
-      const updatedRoom = await this.getRoomById(params.roomId);
+      const updatedRoom = await this.getRoomById(resolvedRoomId);
       return {
         success: true,
         seat: assignedSeat,
@@ -677,16 +726,53 @@ export class InMemoryRoomRepository implements IRoomRepository {
   }
 
   public async joinRoom(params: {
-    roomId: string;
     userId: string;
+    roomId?: string;
+    roomCode?: string;
+    inviteToken?: string;
     displayName?: string;
     telegramUsername?: string;
     password?: string;
-    authorizedByInviteOrCode?: boolean;
   }): Promise<JoinRoomResult> {
-    const room = this.rooms.get(params.roomId);
-    if (!room) {
+    let resolvedRoomId = params.roomId;
+    if (!resolvedRoomId && params.roomCode) {
+      resolvedRoomId = this.codeIndex.get(hashToken(params.roomCode));
+    } else if (!resolvedRoomId && params.inviteToken) {
+      resolvedRoomId = this.tokenIndex.get(hashInviteToken(params.inviteToken));
+    }
+
+    const room = resolvedRoomId ? this.rooms.get(resolvedRoomId) : undefined;
+    if (!room || !resolvedRoomId) {
       return { success: false, error: { code: 'ROOM_NOT_FOUND', message: 'Room does not exist' } };
+    }
+
+    const codeMatched = params.roomCode
+      ? constantTimeHexEqual(hashToken(params.roomCode), room.roomCodeHash)
+      : false;
+    const tokenMatched = params.inviteToken
+      ? constantTimeHexEqual(hashInviteToken(params.inviteToken), room.inviteTokenHash)
+      : false;
+
+    if ((params.roomCode && !codeMatched) || (params.inviteToken && !tokenMatched)) {
+      return {
+        success: false,
+        error: {
+          code: 'PRIVATE_ROOM_REQUIRES_INVITE',
+          message: 'Invalid or mismatched room authorization locator',
+        },
+      };
+    }
+
+    if (room.visibility === 'PRIVATE' && room.hostUserId !== params.userId) {
+      if (!codeMatched && !tokenMatched) {
+        return {
+          success: false,
+          error: {
+            code: 'PRIVATE_ROOM_REQUIRES_INVITE',
+            message: 'Joining a private room requires a valid invite token or room code',
+          },
+        };
+      }
     }
 
     if (room.status !== 'WAITING') {
@@ -701,22 +787,8 @@ export class InMemoryRoomRepository implements IRoomRepository {
       return { success: false, error: { code: 'ROOM_EXPIRED', message: 'Room has expired' } };
     }
 
-    if (
-      room.visibility === 'PRIVATE' &&
-      !params.authorizedByInviteOrCode &&
-      room.hostUserId !== params.userId
-    ) {
-      return {
-        success: false,
-        error: {
-          code: 'PRIVATE_ROOM_REQUIRES_INVITE',
-          message: 'Joining a private room requires an invite token or room code',
-        },
-      };
-    }
-
-    const storedPasswordHash = this.passwordHashes.get(params.roomId);
-    if (storedPasswordHash) {
+    const storedPasswordHash = this.passwordHashes.get(resolvedRoomId);
+    if (storedPasswordHash && room.hostUserId !== params.userId) {
       if (!params.password || !verifyRoomPassword(params.password, storedPasswordHash)) {
         return {
           success: false,
@@ -728,7 +800,7 @@ export class InMemoryRoomRepository implements IRoomRepository {
       }
     }
 
-    const currentPlayers = this.players.get(params.roomId) || [];
+    const currentPlayers = this.players.get(resolvedRoomId) || [];
     const activePlayers = currentPlayers.filter((p) => p.status !== 'LEFT');
 
     if (activePlayers.some((p) => p.userId === params.userId)) {
@@ -750,7 +822,7 @@ export class InMemoryRoomRepository implements IRoomRepository {
     }
 
     const newPlayer: RoomPlayerRecord = {
-      roomId: params.roomId,
+      roomId: resolvedRoomId,
       userId: params.userId,
       displayName: params.displayName || `Player_${params.userId.slice(0, 6)}`,
       telegramUsername: params.telegramUsername || null,
@@ -762,7 +834,7 @@ export class InMemoryRoomRepository implements IRoomRepository {
     };
 
     activePlayers.push(newPlayer);
-    this.players.set(params.roomId, activePlayers);
+    this.players.set(resolvedRoomId, activePlayers);
 
     // Monotonic room_version increment
     room.roomVersion += 1;

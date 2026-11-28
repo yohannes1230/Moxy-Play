@@ -354,12 +354,28 @@ export function setupSocketIO(
       presenceService.registerDisconnection(user.userId, socket.id);
     });
 
-    // 1. Protected Room Join: Validate payload and join room channel
+    // 1. Protected Room Join: Validate payload, rate limit, and join room channel
+    const roomJoinAttempts: number[] = [];
     socket.on('room:join', async (rawPayload) => {
       if (isTokenExpired()) {
         handleExpiredSession();
         return;
       }
+
+      const nowMs = Date.now();
+      while (roomJoinAttempts.length > 0 && nowMs - roomJoinAttempts[0]! > 60_000) {
+        roomJoinAttempts.shift();
+      }
+      if (roomJoinAttempts.length >= 10) {
+        socket.emit('game:action_rejected', {
+          matchId: '',
+          actionId: '',
+          code: 'RATE_LIMITED',
+          message: 'Too many room join attempts. Please wait a minute and try again.',
+        });
+        return;
+      }
+      roomJoinAttempts.push(nowMs);
 
       try {
         const parseResult = joinRoomSchema.safeParse(rawPayload);
@@ -398,6 +414,15 @@ export function setupSocketIO(
         if (!room) {
           const activeMatch = multiGameCoordinator.getMatch(roomId);
           if (activeMatch) {
+            if (!activeMatch.players.some((p) => p.id === user.userId)) {
+              socket.emit('game:action_rejected', {
+                matchId: roomId,
+                actionId: '',
+                code: 'UNAUTHORIZED_PARTICIPANT',
+                message: 'You are not an authorized participant in this match room.',
+              });
+              return;
+            }
             socket.join(`room:${roomId}`);
             return;
           }
@@ -410,15 +435,14 @@ export function setupSocketIO(
           return;
         }
 
-        // If player is not already in room, enforce private-room/password authorization on join
+        // If player is not already in room, enforce private-room/password authorization in repository
         if (!room.players.some((p) => p.userId === user.userId)) {
           const joinResult = await roomRepo.joinRoom({
-            roomId,
             userId: user.userId,
+            roomId,
+            roomCode: parseResult.data.roomCode,
+            inviteToken: parseResult.data.inviteToken,
             password: parseResult.data.password,
-            authorizedByInviteOrCode: Boolean(
-              parseResult.data.roomCode || parseResult.data.inviteToken
-            ),
           });
           if (!joinResult.success) {
             socket.emit('game:action_rejected', {
