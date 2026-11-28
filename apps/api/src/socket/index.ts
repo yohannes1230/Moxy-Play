@@ -336,20 +336,93 @@ export function setupSocketIO(
       return;
     }
 
-    // Schedule disconnect at token expiration deadline
+    // Schedule disconnect at token expiration deadline + expiring warning
     let expiryTimer: NodeJS.Timeout | null = null;
-    if (socket.data.tokenExpiresAtMs) {
-      const remainingMs = Math.max(1, socket.data.tokenExpiresAtMs - Date.now());
+    let expiringWarningTimer: NodeJS.Timeout | null = null;
+    const scheduleSessionTimers = (expiresAtMs: number) => {
+      if (expiryTimer) clearTimeout(expiryTimer);
+      if (expiringWarningTimer) clearTimeout(expiringWarningTimer);
+
+      const remainingMs = Math.max(1, expiresAtMs - Date.now());
       expiryTimer = setTimeout(() => {
         handleExpiredSession();
       }, remainingMs);
+
+      const warnDelayMs =
+        remainingMs > 60_000 ? remainingMs - 60_000 : Math.max(50, Math.floor(remainingMs * 0.6));
+      expiringWarningTimer = setTimeout(() => {
+        if (socket.connected) {
+          socket.emit('session:expiring', {
+            expiresAtMs,
+            remainingSeconds: Math.max(0, Math.ceil((expiresAtMs - Date.now()) / 1000)),
+          });
+        }
+      }, warnDelayMs);
+    };
+
+    if (socket.data.tokenExpiresAtMs) {
+      scheduleSessionTimers(socket.data.tokenExpiresAtMs);
     }
+
+    // In-band JWT refresh so long-running games never disconnect on token expiry
+    socket.on('auth:refresh', async (rawPayload) => {
+      try {
+        const token =
+          rawPayload && typeof rawPayload === 'object' && 'token' in rawPayload
+            ? String((rawPayload as { token?: unknown }).token || '')
+            : '';
+        if (!token) {
+          socket.emit('game:action_rejected', {
+            matchId: '',
+            actionId: '',
+            code: 'AUTH_INVALID_TOKEN',
+            message: 'A valid refreshed token is required',
+          });
+          return;
+        }
+        const decoded = jwt.verify(token, env.JWT_SECRET, {
+          algorithms: ['HS256'],
+          issuer: 'moxy-play-api',
+          audience: 'moxy-play-client',
+        }) as { sub?: string; exp?: number };
+
+        if (
+          decoded.sub !== user.userId ||
+          typeof decoded.exp !== 'number' ||
+          decoded.exp * 1000 <= Date.now()
+        ) {
+          socket.emit('game:action_rejected', {
+            matchId: '',
+            actionId: '',
+            code: 'AUTH_INVALID_TOKEN',
+            message: 'Refreshed token subject or expiration is invalid',
+          });
+          return;
+        }
+
+        const nextExpiresAtMs = decoded.exp * 1000;
+        socket.data.tokenExpiresAtMs = nextExpiresAtMs;
+        scheduleSessionTimers(nextExpiresAtMs);
+        socket.emit('auth:refreshed', { expiresAtMs: nextExpiresAtMs });
+      } catch {
+        socket.emit('game:action_rejected', {
+          matchId: '',
+          actionId: '',
+          code: 'AUTH_INVALID_TOKEN',
+          message: 'Failed to verify refreshed session token',
+        });
+      }
+    });
 
     // Ensure timer cleanup & presence disconnection on disconnect
     socket.on('disconnect', () => {
       if (expiryTimer) {
         clearTimeout(expiryTimer);
         expiryTimer = null;
+      }
+      if (expiringWarningTimer) {
+        clearTimeout(expiringWarningTimer);
+        expiringWarningTimer = null;
       }
       presenceService.registerDisconnection(user.userId, socket.id);
     });
@@ -850,92 +923,136 @@ export function setupSocketIO(
       }
     });
 
-    // 7. Match Resync Gateway
+    // 7. Match Resync Gateway (rate-limited, guarded, authoritative DB check)
+    const resyncAttempts: number[] = [];
+    const unknownMatchCache = new Map<string, number>();
     socket.on('match:resync', async (rawPayload) => {
       if (isTokenExpired()) {
         handleExpiredSession();
         return;
       }
 
-      const parseResult = matchResyncSchema.safeParse(rawPayload);
-      if (!parseResult.success) {
+      const nowMs = Date.now();
+      while (resyncAttempts.length > 0 && nowMs - resyncAttempts[0]! > 10_000) {
+        resyncAttempts.shift();
+      }
+      if (resyncAttempts.length >= 5) {
         socket.emit('game:action_rejected', {
-          matchId: (rawPayload as { matchId?: string })?.matchId || '',
+          matchId: '',
           actionId: '',
-          code: 'VALIDATION_ERROR',
-          message: `Invalid match:resync payload: ${parseResult.error.issues.map((i) => i.message).join(', ')}`,
+          code: 'RATE_LIMITED',
+          message: 'Too many resync requests. Please wait a few seconds.',
         });
         return;
       }
+      resyncAttempts.push(nowMs);
 
-      const { matchId } = parseResult.data;
-
-      let multiMatch = multiGameCoordinator.getMatch(matchId);
-      if (matchRepo) {
-        const dbMatch = await matchRepo.getMatch(matchId);
-        if (
-          dbMatch &&
-          (!multiMatch ||
-            dbMatch.stateVersion > multiMatch.state.stateVersion ||
-            dbMatch.status !== multiMatch.state.status)
-        ) {
-          const reloaded = await multiGameCoordinator.reloadMatchFromRepository(matchId);
-          if (reloaded) multiMatch = reloaded;
-        } else if (!multiMatch) {
-          const restored = await multiGameCoordinator.restoreMatch(matchId);
-          if (restored) multiMatch = restored;
-        }
-      }
-
-      if (multiMatch) {
-        const isParticipant = multiMatch.players.some((p) => p.id === user.userId);
-        if (!isParticipant) {
+      try {
+        const parseResult = matchResyncSchema.safeParse(rawPayload);
+        if (!parseResult.success) {
           socket.emit('game:action_rejected', {
-            matchId,
+            matchId: (rawPayload as { matchId?: string })?.matchId || '',
             actionId: '',
-            code: 'UNAUTHORIZED_PARTICIPANT',
-            message: 'You are not an authorized participant in this match.',
+            code: 'VALIDATION_ERROR',
+            message: `Invalid match:resync payload: ${parseResult.error.issues.map((i) => i.message).join(', ')}`,
           });
           return;
         }
 
-        const publicState = multiGameCoordinator.getPublicState(matchId, user.userId);
-        socket.emit('match:resync_state', {
-          matchId,
-          stateVersion: multiMatch.state.stateVersion,
-          fullState: publicState,
-        });
-        return;
-      }
+        const { matchId } = parseResult.data;
 
-      const xoMatch = xoCoordinator.getMatch(matchId);
-      if (xoMatch) {
-        const isParticipant = xoMatch.players.some((p) => p.playerId === user.userId);
-        if (!isParticipant) {
-          socket.emit('game:action_rejected', {
+        let multiMatch = multiGameCoordinator.getMatch(matchId);
+        const xoMatch = !multiMatch ? xoCoordinator.getMatch(matchId) : undefined;
+
+        if (!multiMatch && !xoMatch) {
+          const cachedMissAt = unknownMatchCache.get(matchId);
+          if (cachedMissAt && nowMs - cachedMissAt < 30_000) {
+            socket.emit('game:action_rejected', {
+              matchId,
+              actionId: '',
+              code: 'MATCH_NOT_FOUND',
+              message: `Match ${matchId} was not found.`,
+            });
+            return;
+          }
+        }
+
+        if (matchRepo) {
+          const dbMatch = await matchRepo.getMatch(matchId);
+          if (
+            dbMatch &&
+            (!multiMatch ||
+              dbMatch.stateVersion > multiMatch.state.stateVersion ||
+              dbMatch.status !== multiMatch.state.status)
+          ) {
+            const reloaded = await multiGameCoordinator.reloadMatchFromRepository(matchId);
+            if (reloaded) multiMatch = reloaded;
+          } else if (!multiMatch && !dbMatch) {
+            if (unknownMatchCache.size > 1000) unknownMatchCache.clear();
+            unknownMatchCache.set(matchId, nowMs);
+          } else if (!multiMatch) {
+            const restored = await multiGameCoordinator.restoreMatch(matchId);
+            if (restored) multiMatch = restored;
+          }
+        }
+
+        if (multiMatch) {
+          const isParticipant = multiMatch.players.some((p) => p.id === user.userId);
+          if (!isParticipant) {
+            socket.emit('game:action_rejected', {
+              matchId,
+              actionId: '',
+              code: 'UNAUTHORIZED_PARTICIPANT',
+              message: 'You are not an authorized participant in this match.',
+            });
+            return;
+          }
+
+          const publicState = multiGameCoordinator.getPublicState(matchId, user.userId);
+          socket.emit('match:resync_state', {
             matchId,
-            actionId: '',
-            code: 'UNAUTHORIZED_PARTICIPANT',
-            message: 'You are not an authorized participant in this match.',
+            stateVersion: multiMatch.state.stateVersion,
+            fullState: publicState,
           });
           return;
         }
 
-        const publicState = xoEngine.getPublicState(xoMatch, user.userId);
-        socket.emit('match:resync_state', {
-          matchId,
-          stateVersion: xoMatch.stateVersion,
-          fullState: publicState,
-        });
-        return;
-      }
+        if (xoMatch) {
+          const isParticipant = xoMatch.players.some((p) => p.playerId === user.userId);
+          if (!isParticipant) {
+            socket.emit('game:action_rejected', {
+              matchId,
+              actionId: '',
+              code: 'UNAUTHORIZED_PARTICIPANT',
+              message: 'You are not an authorized participant in this match.',
+            });
+            return;
+          }
 
-      socket.emit('game:action_rejected', {
-        matchId,
-        actionId: '',
-        code: 'MATCH_NOT_FOUND',
-        message: `Match ${matchId} was not found.`,
-      });
+          const publicState = xoEngine.getPublicState(xoMatch, user.userId);
+          socket.emit('match:resync_state', {
+            matchId,
+            stateVersion: xoMatch.stateVersion,
+            fullState: publicState,
+          });
+          return;
+        }
+
+        socket.emit('game:action_rejected', {
+          matchId,
+          actionId: '',
+          code: 'MATCH_NOT_FOUND',
+          message: `Match ${matchId} was not found.`,
+        });
+      } catch (err) {
+        console.error('[Socket:match:resync] Error processing match:resync:', err);
+        socket.emit('game:action_rejected', {
+          matchId: '',
+          actionId: '',
+          code: 'SERVER_ERROR',
+          message: 'Error processing match:resync',
+        });
+      }
     });
 
     // 8. Game Action Gateway (Multi-Game & XO Pure Engines)

@@ -11,6 +11,7 @@ import {
   InMemoryAuthSessionRepository,
   toPlayerProfileDto,
 } from '@moxy-play/shared';
+import { createRateLimiter } from '../utils/rateLimiter.js';
 
 export const telegramUserSchema = z.object({
   id: z.number().int().positive({ message: 'User ID must be a positive integer' }),
@@ -145,6 +146,12 @@ export const authRoutes: FastifyPluginAsync<{
     options.authSessionRepo ||
     (fastify as { authSessionRepo?: IAuthSessionRepository }).authSessionRepo ||
     new InMemoryAuthSessionRepository();
+  const authRateLimiter = createRateLimiter({
+    redis: (fastify as { rateLimitRedis?: import('ioredis').Redis | null }).rateLimitRedis ?? null,
+    windowMs: 60_000,
+    maxAttempts: 20,
+    prefix: 'auth_session',
+  });
 
   function signAccessToken(
     player: { id: string; telegramUsername: string | null; displayName: string; status: string },
@@ -215,6 +222,16 @@ export const authRoutes: FastifyPluginAsync<{
 
   // POST /api/v1/auth/refresh — Rotate single-use refresh token and issue fresh session JWT
   fastify.post('/refresh', async (request, reply) => {
+    const rate = await authRateLimiter.consume(`refresh:${request.ip || 'unknown'}`);
+    if (!rate.allowed) {
+      return reply.status(429).send({
+        error: {
+          code: 'RATE_LIMITED',
+          message: 'Too many refresh attempts. Please try again shortly.',
+        },
+      });
+    }
+
     const parsed = refreshBodySchema.safeParse(request.body);
     if (!parsed.success) {
       return reply.status(400).send({
@@ -268,6 +285,16 @@ export const authRoutes: FastifyPluginAsync<{
 
   // POST /api/v1/auth/logout — Revoke current refresh token family or all user sessions
   fastify.post('/logout', async (request, reply) => {
+    const rate = await authRateLimiter.consume(`logout:${request.ip || 'unknown'}`);
+    if (!rate.allowed) {
+      return reply.status(429).send({
+        error: {
+          code: 'RATE_LIMITED',
+          message: 'Too many logout attempts. Please try again shortly.',
+        },
+      });
+    }
+
     const parsed = logoutBodySchema.safeParse(request.body ?? {});
     if (!parsed.success) {
       return reply.status(400).send({

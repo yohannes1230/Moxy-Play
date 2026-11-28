@@ -57,6 +57,13 @@
       "when": 1795546400000,
       "tag": "0007_private_rooms_and_auth_sessions",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1795632800000,
+      "tag": "0008_auth_sessions_grace_and_index_cleanup",
+      "breakpoints": true
     }
   ]
 }

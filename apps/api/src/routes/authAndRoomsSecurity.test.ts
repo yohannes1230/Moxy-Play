@@ -83,8 +83,17 @@ describe('P0-2 Session Refresh & P0-3 Private-Room Authorization Security Tests'
     expect(body1.refreshToken).toBeTruthy();
     expect(body1.refreshToken).not.toBe(firstRefresh);
 
-    // 2. Replaying the already-used firstRefresh MUST fail with AUTH_REFRESH_REUSE_DETECTED
-    //    AND revoke the entire token family (invalidating body1.refreshToken too!)
+    // 2. Advance the chain once so firstRefresh's successor is used (outside lost-response grace window)
+    const res2 = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/refresh',
+      payload: { refreshToken: body1.refreshToken },
+    });
+    expect(res2.statusCode).toBe(200);
+    const body2 = res2.json() as { token: string; refreshToken: string };
+
+    // 3. Replaying the already-used firstRefresh MUST fail with AUTH_REFRESH_REUSE_DETECTED
+    //    AND revoke the entire token family (invalidating body2.refreshToken too!)
     const replayRes = await app.inject({
       method: 'POST',
       url: '/api/v1/auth/refresh',
@@ -96,7 +105,7 @@ describe('P0-2 Session Refresh & P0-3 Private-Room Authorization Security Tests'
     const compromisedRes = await app.inject({
       method: 'POST',
       url: '/api/v1/auth/refresh',
-      payload: { refreshToken: body1.refreshToken },
+      payload: { refreshToken: body2.refreshToken },
     });
     expect(compromisedRes.statusCode).toBe(401);
     expect(compromisedRes.json().error.code).toBe('AUTH_SESSION_REVOKED');

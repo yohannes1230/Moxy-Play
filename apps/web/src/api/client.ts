@@ -1,5 +1,7 @@
 export interface AuthResponse {
   token: string;
+  refreshToken?: string;
+  expiresIn?: number;
   user: {
     id: string;
     telegramUsername: string | null;
@@ -135,6 +137,20 @@ export async function loginWithDevMock(mockUserIndex = 1): Promise<AuthResponse>
   if (!res.ok) {
     const errorJson = await res.json().catch(() => ({}));
     throw new Error(errorJson?.error?.message || `Dev mock login failed (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function refreshSessionToken(refreshToken: string): Promise<AuthResponse> {
+  const res = await fetch(`${API_BASE}/auth/refresh`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ refreshToken }),
+  });
+  if (!res.ok) {
+    const errorJson = await res.json().catch(() => ({}));
+    const code = errorJson?.error?.code || 'AUTH_REFRESH_FAILED';
+    throw new Error(`${code}: ${errorJson?.error?.message || 'Session refresh failed'}`);
   }
   return res.json();
 }

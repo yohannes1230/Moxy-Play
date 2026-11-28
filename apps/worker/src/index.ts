@@ -3,7 +3,9 @@ import { loadEnv } from '@moxy-play/config';
 import {
   PostgresMatchRepository,
   InMemoryMatchRepository,
+  PostgresAuthSessionRepository,
   MATCH_EVENTS_CHANNEL,
+  postgres,
 } from '@moxy-play/shared';
 import {
   createTimerQueue,
@@ -85,8 +87,24 @@ async function main() {
     console.error(`[ReadyCheckWorker] Job ${job?.id} failed:`, err);
   });
 
+  const sessionPurgeSql = env.DATABASE_URL ? postgres(env.DATABASE_URL, { max: 2 }) : null;
+  const authSessionRepo = sessionPurgeSql
+    ? new PostgresAuthSessionRepository(sessionPurgeSql)
+    : null;
+  const sessionPurgeTimer = authSessionRepo
+    ? setInterval(() => {
+        void authSessionRepo.purgeExpiredAndRevokedSessions(7).catch((err) => {
+          console.error('[SessionPurge] Failed to purge expired auth sessions:', err);
+        });
+      }, 60 * 60 * 1000)
+    : null;
+  sessionPurgeTimer?.unref?.();
+
   const shutdown = async () => {
     console.log('Shutting down BullMQ workers...');
+    if (sessionPurgeTimer) {
+      clearInterval(sessionPurgeTimer);
+    }
     if (reconciler) {
       await reconciler.stop();
     }
@@ -95,6 +113,7 @@ async function main() {
       readyCheckWorker.close(),
       timerQueue.close(),
       redisPub.quit().catch(() => {}),
+      sessionPurgeSql ? sessionPurgeSql.end({ timeout: 2 }).catch(() => {}) : Promise.resolve(),
       matchRepo instanceof PostgresMatchRepository ? matchRepo.close() : Promise.resolve(),
     ]);
     process.exit(0);

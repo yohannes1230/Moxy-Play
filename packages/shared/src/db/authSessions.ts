@@ -1,6 +1,9 @@
 import crypto from 'node:crypto';
 import postgres from 'postgres';
 
+export const REFRESH_GRACE_WINDOW_MS = 30_000;
+export const MAX_ACTIVE_TOKEN_FAMILIES_PER_USER = 5;
+
 export interface AuthSessionRecord {
   id: string;
   userId: string;
@@ -32,6 +35,7 @@ export interface IAuthSessionRepository {
   }): Promise<RotateSessionResult>;
   revokeSessionByRefreshToken(refreshToken: string): Promise<boolean>;
   revokeAllUserSessions(userId: string): Promise<number>;
+  purgeExpiredAndRevokedSessions(olderThanDays?: number): Promise<number>;
 }
 
 export function generateRefreshToken(): string {
@@ -55,16 +59,41 @@ export class PostgresAuthSessionRepository implements IAuthSessionRepository {
     const tokenFamily = crypto.randomUUID();
     const expiresAt = new Date(Date.now() + ttlSeconds * 1000);
 
-    const [row] = await this.client`
-      INSERT INTO auth_sessions (user_id, token_family, refresh_token_hash, expires_at)
-      VALUES (${params.userId}, ${tokenFamily}, ${refreshTokenHash}, ${expiresAt})
-      RETURNING *;
-    `;
+    return await this.client.begin(async (tx) => {
+      // Cap active token families per user at MAX_ACTIVE_TOKEN_FAMILIES_PER_USER
+      const activeFamilies = await tx`
+        SELECT token_family, MIN(created_at) AS oldest_at
+        FROM auth_sessions
+        WHERE user_id = ${params.userId}
+          AND revoked_at IS NULL
+          AND expires_at > NOW()
+        GROUP BY token_family
+        ORDER BY oldest_at ASC;
+      `;
 
-    return {
-      session: this.mapRow(row!),
-      refreshToken,
-    };
+      const overflow = activeFamilies.length - (MAX_ACTIVE_TOKEN_FAMILIES_PER_USER - 1);
+      if (overflow > 0) {
+        const toRevoke = activeFamilies.slice(0, overflow).map((r) => String(r.token_family));
+        for (const fam of toRevoke) {
+          await tx`
+            UPDATE auth_sessions
+            SET revoked_at = COALESCE(revoked_at, NOW())
+            WHERE token_family = ${fam};
+          `;
+        }
+      }
+
+      const [row] = await tx`
+        INSERT INTO auth_sessions (user_id, token_family, refresh_token_hash, expires_at)
+        VALUES (${params.userId}, ${tokenFamily}, ${refreshTokenHash}, ${expiresAt})
+        RETURNING *;
+      `;
+
+      return {
+        session: this.mapRow(row!),
+        refreshToken,
+      };
+    });
   }
 
   public async rotateSession(params: {
@@ -87,8 +116,56 @@ export class PostgresAuthSessionRepository implements IAuthSessionRepository {
 
       const existing = this.mapRow(rows[0]);
 
-      // Replay detection: if already rotated/replaced or revoked, revoke entire token family!
-      if (existing.replacedBySessionId || existing.revokedAt) {
+      if (existing.replacedBySessionId) {
+        // Check 30-second lost-response grace window: only allow if rotated <30s ago AND successor unused
+        const rotatedAgeMs = existing.revokedAt
+          ? Date.now() - existing.revokedAt.getTime()
+          : Number.POSITIVE_INFINITY;
+        const succRows = await tx`
+          SELECT * FROM auth_sessions
+          WHERE id = ${existing.replacedBySessionId}
+          FOR UPDATE;
+        `;
+        const succ = succRows[0] ? this.mapRow(succRows[0]) : null;
+        const successorUnused = Boolean(
+          succ &&
+            !succ.replacedBySessionId &&
+            !succ.revokedAt &&
+            succ.expiresAt.getTime() > Date.now()
+        );
+
+        if (rotatedAgeMs <= REFRESH_GRACE_WINDOW_MS && successorUnused && succ) {
+          const newRefreshToken = generateRefreshToken();
+          const newHash = hashRefreshToken(newRefreshToken);
+          const newExpiresAt = new Date(Date.now() + ttlSeconds * 1000);
+
+          const [inserted] = await tx`
+            INSERT INTO auth_sessions (user_id, token_family, refresh_token_hash, expires_at)
+            VALUES (${existing.userId}, ${existing.tokenFamily}, ${newHash}, ${newExpiresAt})
+            RETURNING *;
+          `;
+
+          await tx`
+            UPDATE auth_sessions
+            SET revoked_at = NOW()
+            WHERE id = ${succ.id};
+          `;
+
+          await tx`
+            UPDATE auth_sessions
+            SET replaced_by_session_id = ${inserted!.id}
+            WHERE id = ${existing.id};
+          `;
+
+          return {
+            success: true,
+            session: this.mapRow(inserted!),
+            newRefreshToken,
+            userId: existing.userId,
+          };
+        }
+
+        // Replay outside grace window or after successor used -> revoke entire token family
         await tx`
           UPDATE auth_sessions
           SET revoked_at = COALESCE(revoked_at, NOW())
@@ -96,10 +173,21 @@ export class PostgresAuthSessionRepository implements IAuthSessionRepository {
         `;
         return {
           success: false,
-          replayDetected: Boolean(existing.replacedBySessionId),
-          errorCode: existing.replacedBySessionId
-            ? ('TOKEN_REUSED' as const)
-            : ('SESSION_REVOKED' as const),
+          replayDetected: true,
+          errorCode: 'TOKEN_REUSED' as const,
+        };
+      }
+
+      if (existing.revokedAt) {
+        await tx`
+          UPDATE auth_sessions
+          SET revoked_at = COALESCE(revoked_at, NOW())
+          WHERE token_family = ${existing.tokenFamily};
+        `;
+        return {
+          success: false,
+          replayDetected: false,
+          errorCode: 'SESSION_REVOKED' as const,
         };
       }
 
@@ -159,6 +247,17 @@ export class PostgresAuthSessionRepository implements IAuthSessionRepository {
     return rows.length;
   }
 
+  public async purgeExpiredAndRevokedSessions(olderThanDays = 7): Promise<number> {
+    const cutoff = new Date(Date.now() - olderThanDays * 24 * 60 * 60 * 1000);
+    const deleted = await this.client`
+      DELETE FROM auth_sessions
+      WHERE expires_at < ${cutoff}
+         OR (revoked_at IS NOT NULL AND revoked_at < ${cutoff})
+      RETURNING id;
+    `;
+    return deleted.length;
+  }
+
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private mapRow(row: any): AuthSessionRecord {
     return {
@@ -182,6 +281,32 @@ export class InMemoryAuthSessionRepository implements IAuthSessionRepository {
     userId: string;
     ttlSeconds?: number;
   }): Promise<{ session: AuthSessionRecord; refreshToken: string }> {
+    const nowMs = Date.now();
+    // Enforce max 5 active families per user
+    const activeByFamily = new Map<string, number>();
+    for (const s of this.sessions.values()) {
+      if (s.userId === params.userId && !s.revokedAt && s.expiresAt.getTime() > nowMs) {
+        const existingOldest = activeByFamily.get(s.tokenFamily);
+        const createdMs = s.createdAt.getTime();
+        if (existingOldest === undefined || createdMs < existingOldest) {
+          activeByFamily.set(s.tokenFamily, createdMs);
+        }
+      }
+    }
+
+    if (activeByFamily.size >= MAX_ACTIVE_TOKEN_FAMILIES_PER_USER) {
+      const sorted = [...activeByFamily.entries()].sort((a, b) => a[1] - b[1]);
+      const toRevokeCount = activeByFamily.size - (MAX_ACTIVE_TOKEN_FAMILIES_PER_USER - 1);
+      for (let i = 0; i < toRevokeCount; i++) {
+        const fam = sorted[i]![0];
+        for (const s of this.sessions.values()) {
+          if (s.tokenFamily === fam && !s.revokedAt) {
+            s.revokedAt = new Date();
+          }
+        }
+      }
+    }
+
     const ttlSeconds = params.ttlSeconds ?? 7 * 24 * 60 * 60;
     const refreshToken = generateRefreshToken();
     const refreshTokenHash = hashRefreshToken(refreshToken);
@@ -191,10 +316,10 @@ export class InMemoryAuthSessionRepository implements IAuthSessionRepository {
       userId: params.userId,
       tokenFamily: crypto.randomUUID(),
       refreshTokenHash,
-      expiresAt: new Date(Date.now() + ttlSeconds * 1000),
+      expiresAt: new Date(nowMs + ttlSeconds * 1000),
       revokedAt: null,
       replacedBySessionId: null,
-      createdAt: new Date(),
+      createdAt: new Date(nowMs),
     };
     this.sessions.set(id, session);
     this.byHash.set(refreshTokenHash, id);
@@ -216,7 +341,44 @@ export class InMemoryAuthSessionRepository implements IAuthSessionRepository {
       return { success: false, errorCode: 'INVALID_REFRESH_TOKEN' };
     }
 
-    if (existing.replacedBySessionId || existing.revokedAt) {
+    if (existing.replacedBySessionId) {
+      const rotatedAgeMs = existing.revokedAt
+        ? Date.now() - existing.revokedAt.getTime()
+        : Number.POSITIVE_INFINITY;
+      const succ = this.sessions.get(existing.replacedBySessionId);
+      const successorUnused = Boolean(
+        succ &&
+          !succ.replacedBySessionId &&
+          !succ.revokedAt &&
+          succ.expiresAt.getTime() > Date.now()
+      );
+
+      if (rotatedAgeMs <= REFRESH_GRACE_WINDOW_MS && successorUnused && succ) {
+        const newRefreshToken = generateRefreshToken();
+        const newHash = hashRefreshToken(newRefreshToken);
+        const newId = crypto.randomUUID();
+        const nextSession: AuthSessionRecord = {
+          id: newId,
+          userId: existing.userId,
+          tokenFamily: existing.tokenFamily,
+          refreshTokenHash: newHash,
+          expiresAt: new Date(Date.now() + ttlSeconds * 1000),
+          revokedAt: null,
+          replacedBySessionId: null,
+          createdAt: new Date(),
+        };
+        succ.revokedAt = new Date();
+        existing.replacedBySessionId = newId;
+        this.sessions.set(newId, nextSession);
+        this.byHash.set(newHash, newId);
+        return {
+          success: true,
+          session: nextSession,
+          newRefreshToken,
+          userId: existing.userId,
+        };
+      }
+
       for (const s of this.sessions.values()) {
         if (s.tokenFamily === existing.tokenFamily && !s.revokedAt) {
           s.revokedAt = new Date();
@@ -224,8 +386,21 @@ export class InMemoryAuthSessionRepository implements IAuthSessionRepository {
       }
       return {
         success: false,
-        replayDetected: Boolean(existing.replacedBySessionId),
-        errorCode: existing.replacedBySessionId ? 'TOKEN_REUSED' : 'SESSION_REVOKED',
+        replayDetected: true,
+        errorCode: 'TOKEN_REUSED',
+      };
+    }
+
+    if (existing.revokedAt) {
+      for (const s of this.sessions.values()) {
+        if (s.tokenFamily === existing.tokenFamily && !s.revokedAt) {
+          s.revokedAt = new Date();
+        }
+      }
+      return {
+        success: false,
+        replayDetected: false,
+        errorCode: 'SESSION_REVOKED',
       };
     }
 
@@ -281,5 +456,21 @@ export class InMemoryAuthSessionRepository implements IAuthSessionRepository {
       }
     }
     return count;
+  }
+
+  public async purgeExpiredAndRevokedSessions(olderThanDays = 7): Promise<number> {
+    const cutoff = Date.now() - olderThanDays * 24 * 60 * 60 * 1000;
+    let deleted = 0;
+    for (const [id, s] of this.sessions.entries()) {
+      if (
+        s.expiresAt.getTime() < cutoff ||
+        (s.revokedAt !== null && s.revokedAt.getTime() < cutoff)
+      ) {
+        this.sessions.delete(id);
+        this.byHash.delete(s.refreshTokenHash);
+        deleted++;
+      }
+    }
+    return deleted;
   }
 }

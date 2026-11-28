@@ -24,6 +24,7 @@ import {
 import {
   loginWithTelegram,
   loginWithDevMock,
+  refreshSessionToken,
   getLobbyData,
   getPlayerProfile,
   updatePlayerProfile,
@@ -33,6 +34,7 @@ import {
   type PlayerProfileResponse,
   type RoomDto,
 } from './api/client.js';
+import { SessionManager } from './session/sessionManager.js';
 
 const SOCKET_URL = import.meta.env.VITE_SOCKET_URL || 'http://localhost:3000';
 
@@ -53,8 +55,11 @@ export const App: React.FC = () => {
 
   // Real-Time Socket & Presence State
   const socketRef = useRef<Socket | null>(null);
+  const sessionManagerRef = useRef<SessionManager | null>(null);
+  const activeMatchRef = useRef<{ matchId: string; gameSlug: string } | null>(null);
   const [socketConnected, setSocketConnected] = useState(true);
   const [socketReconnecting, setSocketReconnecting] = useState(false);
+  const [sessionExpired, setSessionExpired] = useState(false);
 
   // Room Management State
   const [activeRoom, setActiveRoom] = useState<RoomDto | null>(null);
@@ -90,6 +95,8 @@ export const App: React.FC = () => {
       setError(null);
 
       let token: string | null = null;
+      let refreshToken = '';
+      let expiresIn = 900;
       let mock = false;
 
       // 1. Check for real Telegram WebApp environment
@@ -100,6 +107,7 @@ export const App: React.FC = () => {
               initData?: string;
               ready?: () => void;
               expand?: () => void;
+              close?: () => void;
             };
           };
         }
@@ -113,16 +121,70 @@ export const App: React.FC = () => {
       if (tg?.initData && tg.initData.length > 0) {
         const authRes = await loginWithTelegram(tg.initData);
         token = authRes.token;
+        refreshToken = authRes.refreshToken || '';
+        expiresIn = authRes.expiresIn ?? 900;
       } else if (import.meta.env.DEV) {
         mock = true;
         const mockRes = await loginWithDevMock(1);
         token = mockRes.token;
+        refreshToken = mockRes.refreshToken || '';
+        expiresIn = mockRes.expiresIn ?? 900;
       } else {
         throw new Error('Telegram WebApp context required. Please launch from @MOXYPLAYBot.');
       }
 
       setSessionToken(token);
+      setSessionExpired(false);
       setIsDevMock(mock);
+
+      sessionManagerRef.current?.dispose();
+      if (refreshToken) {
+        const manager = new SessionManager({
+          refreshFn: async (rt) => {
+            const res = await refreshSessionToken(rt);
+            return {
+              token: res.token,
+              refreshToken: res.refreshToken || rt,
+              expiresIn: res.expiresIn ?? 900,
+            };
+          },
+          reauthTelegramFn: async () => {
+            if (tg?.initData && tg.initData.length > 0) {
+              const res = await loginWithTelegram(tg.initData);
+              if (res.refreshToken) {
+                return {
+                  token: res.token,
+                  refreshToken: res.refreshToken,
+                  expiresIn: res.expiresIn ?? 900,
+                };
+              }
+            }
+            return null;
+          },
+          onTokenRefreshed: (nextToken) => {
+            setSessionExpired(false);
+            const activeSock = socketRef.current;
+            if (activeSock) {
+              activeSock.auth = { token: nextToken };
+              if (activeSock.connected) {
+                activeSock.emit('auth:refresh', { token: nextToken });
+              } else {
+                activeSock.connect();
+              }
+            }
+          },
+          onSessionExpired: () => {
+            setSessionExpired(true);
+            setSocketConnected(false);
+            setSocketReconnecting(false);
+          },
+          onReconnecting: () => {
+            setSocketReconnecting(true);
+          },
+        });
+        manager.setSession({ token, refreshToken, expiresIn });
+        sessionManagerRef.current = manager;
+      }
 
       const lobby = await getLobbyData(token);
       setLobbyData(lobby);
@@ -137,6 +199,10 @@ export const App: React.FC = () => {
   useEffect(() => {
     initializeAuth();
   }, [initializeAuth]);
+
+  useEffect(() => {
+    activeMatchRef.current = activeMatch;
+  }, [activeMatch]);
 
   // Setup Real-Time Socket.IO connection
   useEffect(() => {
@@ -155,11 +221,28 @@ export const App: React.FC = () => {
     socket.on('connect', () => {
       setSocketConnected(true);
       setSocketReconnecting(false);
+      setSessionExpired(false);
 
       // If already in an active room, rejoin room socket channel
       if (activeRoom) {
         socket.emit('room:join', { roomId: activeRoom.id });
       }
+      if (activeMatchRef.current) {
+        socket.emit('match:resync', {
+          matchId: activeMatchRef.current.matchId,
+          lastKnownVersion: 0,
+        });
+      }
+    });
+
+    socket.on('connect_error', () => {
+      setSocketConnected(false);
+      setSocketReconnecting(true);
+      void sessionManagerRef.current?.refreshNow();
+    });
+
+    socket.on('session:expiring', () => {
+      void sessionManagerRef.current?.refreshNow();
     });
 
     socket.on('disconnect', () => {
@@ -241,6 +324,7 @@ export const App: React.FC = () => {
     return () => {
       socket.disconnect();
       socketRef.current = null;
+      sessionManagerRef.current?.dispose();
     };
   }, [sessionToken]);
 
@@ -385,7 +469,18 @@ export const App: React.FC = () => {
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-950 text-slate-100">
-      <ReconnectBanner connected={socketConnected} reconnecting={socketReconnecting} />
+      <ReconnectBanner
+        connected={socketConnected}
+        reconnecting={socketReconnecting}
+        sessionExpired={sessionExpired}
+        onReopen={() => {
+          (
+            window as unknown as {
+              Telegram?: { WebApp?: { close?: () => void } };
+            }
+          ).Telegram?.WebApp?.close?.();
+        }}
+      />
       <MockAuthBadge isDevMock={isDevMock} mockUsername={player.telegramUsername ?? undefined} />
       <Header
         displayName={player.displayName}
