@@ -359,9 +359,11 @@ describe('Telegram Bot Fastify Webhook Integration (Unmocked Dispatch & Hardenin
     expect(sendMsgCall).toBeDefined();
     const msgText = String(sendMsgCall?.payload.text);
 
-    // Verify honest product claims
-    expect(msgText).toContain('In Active Preparation');
-    expect(msgText).toContain('not yet playable');
+    // Verify honest product claims for the 6 live free-to-play games
+    expect(msgText).toContain('Moxy Play Game Catalog');
+    expect(msgText).toContain('free to play');
+    expect(msgText).not.toContain('In Active Preparation');
+    expect(msgText).not.toContain('not yet playable');
     expect(msgText).not.toContain('Elo');
     expect(msgText).not.toContain('Real-time Elo ranked matches');
   });
