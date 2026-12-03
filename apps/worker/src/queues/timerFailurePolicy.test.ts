@@ -38,7 +38,6 @@ describe('T5 Timer Failure Policy & DISPUTED Lifecycle', () => {
         roomId,
         gameId,
         rulesetVersion: 'standard-v1',
-        seed: 't5-seed-1',
         initialStateVersion: 0,
         activeDeadlineAt: new Date(Date.now() + 60_000),
       },
@@ -121,7 +120,6 @@ describe('T5 Timer Failure Policy & DISPUTED Lifecycle', () => {
           roomId: randomUUID(),
           gameId,
           rulesetVersion: 'standard-v1',
-          seed: 't5-seed-2',
           initialStateVersion: 0,
           activeDeadlineAt: new Date(Date.now() + 60_000),
         },
@@ -202,7 +200,7 @@ describe('T5 Timer Failure Policy & DISPUTED Lifecycle', () => {
 
       step = 'createMatch';
       await pgMatchRepo.createMatchWithInitialSnapshot(
-        { id: matchId, roomId, gameId, rulesetVersion: 'standard-v1', seed: 't5-autoclose' },
+        { id: matchId, roomId, gameId, rulesetVersion: 'standard-v1' },
         { status: 'IN_PROGRESS' }
       );
       step = 'markMatchDisputed';
