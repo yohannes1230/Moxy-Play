@@ -112,17 +112,19 @@ export async function buildServer(options: BuildServerOptions = {}) {
       ? new PostgresAuthSessionRepository(ownedAuthPgClient)
       : new InMemoryAuthSessionRepository());
 
+  const ownedMatchmakingService =
+    !options.matchmakingService && env.REDIS_URL && env.NODE_ENV !== 'test'
+      ? new RedisMatchmakingService(env.REDIS_URL, { recoveryIntervalMs: 5000 })
+      : undefined;
   const matchmakingService =
-    options.matchmakingService ||
-    (env.REDIS_URL && env.NODE_ENV !== 'test'
-      ? new RedisMatchmakingService(env.REDIS_URL)
-      : new InMemoryMatchmakingService());
+    options.matchmakingService || ownedMatchmakingService || new InMemoryMatchmakingService();
 
-  const presenceService =
-    options.presenceService ||
-    (env.REDIS_URL && env.NODE_ENV !== 'test'
+  const ownedPresenceService =
+    !options.presenceService && env.REDIS_URL && env.NODE_ENV !== 'test'
       ? new RedisPresenceService(env.REDIS_URL)
-      : new InMemoryPresenceService());
+      : undefined;
+  const presenceService =
+    options.presenceService || ownedPresenceService || new InMemoryPresenceService();
 
   app.decorate('playerRepo', playerRepo);
   app.decorate('roomRepo', roomRepo);
@@ -181,7 +183,14 @@ export async function buildServer(options: BuildServerOptions = {}) {
     matchEventSubscriber,
   });
 
+  if (ownedMatchmakingService) {
+    void ownedMatchmakingService.recoverExpiredReadyChecks().catch(() => {});
+  }
+
   app.addHook('onClose', async () => {
+    if (ownedMatchmakingService) {
+      await ownedMatchmakingService.close().catch(() => {});
+    }
     if (ownedTimerScheduler) {
       await ownedTimerScheduler.close().catch(() => {});
     }

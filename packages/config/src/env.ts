@@ -5,8 +5,7 @@ export const environmentSchema = z
   .object({
     // Explicit environment configuration required (no implicit default)
     NODE_ENV: z.enum(['development', 'production', 'test'], {
-      required_error:
-        'NODE_ENV is required and must be explicitly set to development, production, or test',
+      error: 'NODE_ENV is required and must be explicitly set to development, production, or test',
     }),
     PORT: z.coerce.number().default(3000),
     BOT_PORT: z.coerce.number().default(3001),

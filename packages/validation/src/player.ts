@@ -20,21 +20,15 @@ export const acceptTermsSchema = z
   .object({
     policyVersion: z
       .literal(ACTIVE_TERMS_POLICY_VERSION, {
-        errorMap: () => ({
-          message: `Policy version must match active server policy ${ACTIVE_TERMS_POLICY_VERSION}`,
-        }),
+        error: `Policy version must match active server policy ${ACTIVE_TERMS_POLICY_VERSION}`,
       })
       .default(ACTIVE_TERMS_POLICY_VERSION),
     acceptedTerms: z.literal(true, {
-      errorMap: () => ({
-        message: 'Terms of service must be accepted to activate account',
-      }),
+      error: 'Terms of service must be accepted to activate account',
     }),
     acceptedPrivacy: z
       .literal(true, {
-        errorMap: () => ({
-          message: 'Privacy policy must be accepted to activate account',
-        }),
+        error: 'Privacy policy must be accepted to activate account',
       })
       .default(true),
   })
@@ -45,7 +39,7 @@ export type AcceptTermsInput = z.infer<typeof acceptTermsSchema>;
 export const requestDeletionSchema = z
   .object({
     confirmation: z.literal('DELETE_MY_ACCOUNT', {
-      errorMap: () => ({ message: 'Must confirm deletion with DELETE_MY_ACCOUNT' }),
+      error: 'Must confirm deletion with DELETE_MY_ACCOUNT',
     }),
     reason: z.string().max(500).optional(),
   })
@@ -56,7 +50,7 @@ export type RequestDeletionInput = z.infer<typeof requestDeletionSchema>;
 export const cancelDeletionSchema = z
   .object({
     confirmation: z.literal('CANCEL_DELETION', {
-      errorMap: () => ({ message: 'Must confirm cancellation with CANCEL_DELETION' }),
+      error: 'Must confirm cancellation with CANCEL_DELETION',
     }),
   })
   .strict();

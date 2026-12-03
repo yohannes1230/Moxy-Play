@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { FastifyPluginAsync } from 'fastify';
 import { createRoomSchema, joinRoomSchema, roomInviteQuerySchema } from '@moxy-play/validation';
 import { toSafeRoomDto } from '@moxy-play/shared';
+import { getEligibleTriviaQuestions } from '@moxy-play/game-engine';
 import { createRateLimiter } from '../utils/rateLimiter.js';
 
 export const KNOWN_GAMES: Record<string, { id: string; slug: string; name: string }> = {
@@ -45,6 +46,19 @@ export const roomRoutes: FastPluginAsync = async (app) => {
 
       const player = request.player!;
       const { gameSlug, visibility, maxPlayers, durationMinutes, password } = parsed.data;
+
+      if (
+        process.env.NODE_ENV === 'production' &&
+        (gameSlug === 'trivia' || gameSlug === 'quick-trivia') &&
+        getEligibleTriviaQuestions('production').length < 5
+      ) {
+        return reply.status(503).send({
+          error: {
+            code: 'GAME_TEMPORARILY_DISABLED',
+            message: 'Quick Trivia is temporarily disabled in production pending editorial review.',
+          },
+        });
+      }
 
       const game = KNOWN_GAMES[gameSlug] || {
         id: '10000000-0000-0000-0000-000000000001',

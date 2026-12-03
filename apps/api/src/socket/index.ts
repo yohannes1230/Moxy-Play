@@ -15,6 +15,7 @@ import type {
   GameOutcome,
 } from '@moxy-play/shared';
 import { resolveCanonicalGame, MATCH_EVENTS_CHANNEL } from '@moxy-play/shared';
+import { getEligibleTriviaQuestions } from '@moxy-play/game-engine';
 import {
   joinRoomSchema,
   leaveRoomSchema,
@@ -613,6 +614,20 @@ export function setupSocketIO(
         }
 
         const { gameSlug } = parseResult.data;
+
+        if (
+          process.env.NODE_ENV === 'production' &&
+          (gameSlug === 'trivia' || gameSlug === 'quick-trivia') &&
+          getEligibleTriviaQuestions('production').length < 5
+        ) {
+          socket.emit('game:action_rejected', {
+            matchId: '',
+            actionId: '',
+            code: 'GAME_TEMPORARILY_DISABLED',
+            message: 'Quick Trivia is temporarily disabled in production pending editorial review.',
+          });
+          return;
+        }
 
         if (!matchmakingService) {
           socket.emit('game:action_rejected', {

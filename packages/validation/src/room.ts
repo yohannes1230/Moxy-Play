@@ -10,7 +10,7 @@ export const createRoomSchema = z.object({
 
 export const joinRoomSchema = z
   .object({
-    roomId: z.string().uuid({ message: 'roomId must be a valid UUIDv4' }).optional(),
+    roomId: z.guid({ message: 'roomId must be a valid UUIDv4' }).optional(),
     roomCode: z.string().min(4).max(16).optional(),
     inviteToken: z.string().min(16).max(128).optional(),
     password: z.string().max(32).optional(),
@@ -20,11 +20,11 @@ export const joinRoomSchema = z
   });
 
 export const leaveRoomSchema = z.object({
-  roomId: z.string().uuid({ message: 'roomId must be a valid UUIDv4' }),
+  roomId: z.guid({ message: 'roomId must be a valid UUIDv4' }),
 });
 
 export const cancelRoomSchema = z.object({
-  roomId: z.string().uuid({ message: 'roomId must be a valid UUIDv4' }),
+  roomId: z.guid({ message: 'roomId must be a valid UUIDv4' }),
 });
 
 export const roomInviteQuerySchema = z.object({

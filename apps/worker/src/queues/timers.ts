@@ -28,13 +28,13 @@ export {
 };
 
 export const timerJobDataSchema = z.object({
-  matchId: z.string().uuid({ message: 'matchId must be a valid UUIDv4' }),
+  matchId: z.guid({ message: 'matchId must be a valid UUIDv4' }),
   deadlineId: z.string().min(1, { message: 'deadlineId must be non-empty' }),
   turnVersion: z
     .number()
     .int()
     .nonnegative({ message: 'turnVersion must be a non-negative integer' }),
-  targetPlayerId: z.string().uuid().optional(),
+  targetPlayerId: z.guid().optional(),
   policy: z.enum(['AUTO_PASS', 'FORFEIT', 'RESOLVE_DEFAULT', 'END_MATCH']),
 });
 

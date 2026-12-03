@@ -33,10 +33,10 @@ import {
 } from '../services/timerScheduler.js';
 
 const testTimerPayloadSchema = z.object({
-  matchId: z.string().uuid(),
+  matchId: z.guid(),
   deadlineId: z.string().min(1),
   turnVersion: z.number().int().nonnegative(),
-  targetPlayerId: z.string().uuid().optional(),
+  targetPlayerId: z.guid().optional(),
   policy: z.enum(['AUTO_PASS', 'FORFEIT', 'RESOLVE_DEFAULT', 'END_MATCH']),
 });
 

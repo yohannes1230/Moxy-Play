@@ -201,4 +201,44 @@ describe('P0/P1 Redis Matchmaking Authorization, Deadlines, Atomicity & Recovery
       await svc.close();
     }
   });
+
+  it('TD-001 recoveryIntervalMs: automatically recovers expired sessions after restart and stops cleanly on close', async () => {
+    let now = 1_700_000_300_000;
+    const svc1 = new RedisMatchmakingService(redisClient, { nowMs: () => now });
+    let matchId = '';
+    try {
+      await svc1.joinQueue({ userId: 'rec-1', displayName: 'Rec1', gameSlug: 'xo' });
+      const res = await svc1.joinQueue({ userId: 'rec-2', displayName: 'Rec2', gameSlug: 'xo' });
+      matchId = res.match!.matchId;
+      await svc1.confirmReady({ matchId, userId: 'rec-1' });
+    } finally {
+      // Simulate API restart before deadline expires
+      await svc1.close();
+    }
+
+    now += READY_CHECK_DURATION_MS + 10;
+    let handlerCalls = 0;
+    const svc2 = new RedisMatchmakingService(redisClient, {
+      nowMs: () => now,
+      recoveryIntervalMs: 30,
+    });
+    svc2.setReadyCheckTimeoutHandler(() => {
+      handlerCalls++;
+    });
+
+    try {
+      const waitUntil = Date.now() + 1000;
+      while (Date.now() < waitUntil && handlerCalls === 0) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      expect(handlerCalls).toBe(1);
+      const recovered = await svc2.getReadyCheck(matchId);
+      expect(recovered?.status).toBe('CANCELLED');
+      expect(recovered?.cancelReason).toBe('TIMEOUT');
+      expect(await redisClient.get('mm:player:rec-1')).toBe('queue:xo');
+      expect(await redisClient.get('mm:player:rec-2')).toBeNull();
+    } finally {
+      await svc2.close();
+    }
+  });
 });

@@ -2,8 +2,8 @@
 
 **Document Reference:** `docs/PROJECT_STATUS.md`  
 **Current Date:** 3 December 2026  
-**Active Phase:** STAGE 8 — SECURITY, STRESS TESTING & SIMULATIONS (Stage 7 Conditionally Closed)  
-**Phase Status:** Stage 8 Complete & Verified Locally — Pre-Launch Blockers (`TD-002`, `TD-005`, `TD-006`) Tracked in `docs/TECHNICAL_DEBT_REGISTER.md`  
+**Active Phase:** STAGE 9 — PRODUCTION RELEASE PREPARATION  
+**Phase Status:** Stage 9 Technical Preparation Complete — Controlled Staging Ready; Public Launch Blocked Pending `TD-006` Owner/Legal Sign-Off  
 **Current Branch:** `feature/stage-7-game-ui-frontend`  
 **Controlling Specification:** `MOXY_PLAY_ANTIGRAVITY_SPEC.md` (v1.4)
 
@@ -12,8 +12,8 @@
 ## 1. Project Health & Stage Summary
 
 ```
-[STAGE 0: AUDIT & DISCOVERY] ───> [STAGE 1: SPEC CONSOLIDATION] ───> [STAGE 2: MONOREPO FOUNDATION] ───> [STAGE 3: AUTH & PLAYER BASELINE] ───> [STAGE 4: MULTIPLAYER FOUNDATION] ───> [STAGE 5: XO ENGINE & SIMULATION] ───> [STAGE 6: MULTI-GAME EXPANSION] ───> [STAGE 7: GAME UI & FRONTEND] ───> [STAGE 8: SECURITY & STRESS]
-         ✅ APPROVED                         ✅ APPROVED                  ✅ FINAL HARDENING COMPLETE          ✅ STAGE 3 HARDENED & VERIFIED       ✅ STAGE 4 HARDENED & VERIFIED            ✅ STAGE 5 COMPLETE & VERIFIED            ✅ STAGE 6 COMPLETE & VERIFIED        ✅ CONDITIONALLY CLOSED          ✅ STAGE 8 COMPLETE (LOCAL)
+[STAGE 0..7] ───> [STAGE 8: SECURITY & STRESS] ───> [STAGE 9: PRODUCTION RELEASE PREP]
+   ✅ CLOSED        ✅ COMPLETE (LOCAL)             ✅ PREP COMPLETE (AWAITING OWNER SIGN-OFF)
     (Baseline Established)              (Audit & Spec Certified)        (10 Workspaces, 0 Secrets)          (124/124 Tests, Dual Consent,       (Room Lifecycle, Matchmaking,            (Deterministic Reducer,                  (XO, Ludo, Chess, Connect 4,          (All 6 Interactive UIs,
                                                                                                             ADR-012 Decoupling)                 Presence & Redis 7 / PG16)               100/100 Replay Verification,              RPS, Trivia Engines; 750/750          ActiveMatchView Arena,
                                                                                                                                                                                          Real-Time Socket Coordination)            Replays Passed, 0 Drift)              MultiGameCoordinator, Quality Gates)
