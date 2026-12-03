@@ -38,7 +38,7 @@ describe('T5 Timer Failure Policy & DISPUTED Lifecycle', () => {
         roomId,
         gameId,
         rulesetVersion: 'standard-v1',
-        initialStateVersion: 0,
+        stateVersion: 0,
         activeDeadlineAt: new Date(Date.now() + 60_000),
       },
       {
@@ -120,7 +120,7 @@ describe('T5 Timer Failure Policy & DISPUTED Lifecycle', () => {
           roomId: randomUUID(),
           gameId,
           rulesetVersion: 'standard-v1',
-          initialStateVersion: 0,
+          stateVersion: 0,
           activeDeadlineAt: new Date(Date.now() + 60_000),
         },
         {
