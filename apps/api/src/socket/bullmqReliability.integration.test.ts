@@ -13,6 +13,7 @@ import {
   MATCH_EVENTS_CHANNEL,
   runMigrations,
   ensureCanonicalGames,
+  requireIntegration,
   KNOWN_GAMES,
   postgres,
   type IMatchTimerScheduler,
@@ -138,9 +139,7 @@ describe(
     });
 
     beforeEach((ctx) => {
-      if (!isInfraAvailable) {
-        ctx.skip();
-      }
+      requireIntegration(ctx, 'PostgreSQL 16 + Redis 7', isInfraAvailable);
     });
 
     afterAll(async () => {

@@ -32,6 +32,10 @@ export const environmentSchema = z
     JWT_SECRET: z.string().min(32, 'JWT_SECRET must be at least 32 characters long'),
     SESSION_EXPIRY_SECONDS: z.coerce.number().default(900),
 
+    // Legal Links (optional until published; see docs/LEGAL_COPY_NEEDED.md)
+    TERMS_URL: z.string().url().optional(),
+    PRIVACY_URL: z.string().url().optional(),
+
     // Persistence
     DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
     REDIS_URL: z.string().min(1, 'REDIS_URL is required'),

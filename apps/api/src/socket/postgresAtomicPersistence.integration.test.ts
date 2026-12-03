@@ -12,6 +12,7 @@ import {
   ensureCanonicalGames,
   KNOWN_GAMES,
   postgres,
+  requireIntegration,
 } from '@moxy-play/shared';
 import { setupSocketIO } from './index.js';
 import { MultiGameMatchCoordinator } from './multiGameCoordinator.js';
@@ -97,9 +98,7 @@ describe(
     });
 
     beforeEach((ctx) => {
-      if (!isDbAvailable) {
-        ctx.skip();
-      }
+      requireIntegration(ctx, 'PostgreSQL 16', isDbAvailable);
     });
 
     afterAll(async () => {

@@ -1,5 +1,11 @@
 import type { PlayerRef, GameSetup, GameOutcome, DeadlineSpec } from '@moxy-play/shared';
-import type { ActionEnvelope, GameDefinition, SystemAction, ValidationResult } from '../types.js';
+import {
+  buildDeadlineId,
+  type ActionEnvelope,
+  type GameDefinition,
+  type SystemAction,
+  type ValidationResult,
+} from '../types.js';
 
 export type C4Disc = 'R' | 'Y'; // Red (Player 1) or Yellow (Player 2)
 export type C4Cell = C4Disc | null;
@@ -377,7 +383,7 @@ export class ConnectFourEngine implements GameDefinition<C4State, C4Action, C4Pu
     if (state.status !== 'IN_PROGRESS') return null;
     return {
       matchId: state.matchId,
-      deadlineId: `deadline_${state.matchId}_${state.stateVersion}`,
+      deadlineId: buildDeadlineId('connect-four', state.matchId, state.stateVersion)!,
       deadlineAtMs: state.deadlineAtMs,
       targetPlayerId: state.currentTurnPlayerId,
       policy: 'FORFEIT',

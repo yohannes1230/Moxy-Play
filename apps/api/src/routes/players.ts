@@ -263,8 +263,10 @@ export const lobbyRoutes: FastifyPluginAsync = async (fastify) => {
               ? 'ACCOUNT_SUSPENDED'
               : 'NONE',
         termsVersion: ACTIVE_TERMS_POLICY_VERSION,
-        termsNoticePlaceholder:
-          'DRAFT TERMS PLACEHOLDER: By proceeding to play free games on Moxy Play, you agree to our fair play guidelines and community rules. (Pending owner legal finalization).',
+        termsUrl: process.env.TERMS_URL || null,
+        privacyUrl: process.env.PRIVACY_URL || null,
+        termsNotice:
+          'By proceeding to play free games on Moxy Play, you agree to our fair play guidelines and community rules.',
       },
       platform: {
         monetizationEnabled: false,

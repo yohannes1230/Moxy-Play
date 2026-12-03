@@ -13,6 +13,7 @@ import {
   ensureCanonicalGames,
   KNOWN_GAMES,
   postgres,
+  requireIntegration,
 } from '@moxy-play/shared';
 import { MultiGameMatchCoordinator, reconcileMissingDeadlines } from '@moxy-play/game-engine';
 import { setupSocketIO } from './index.js';
@@ -102,12 +103,9 @@ describe(
       }
     });
 
-    beforeEach(async ({ skip }) => {
-      if (!isInfraAvailable) {
-        if (process.env.FAIL_ON_SKIPPED_INTEGRATION === '1') {
-          throw new Error('FAIL_ON_SKIPPED_INTEGRATION=1: PostgreSQL/Redis unavailable');
-        }
-        skip();
+    beforeEach(async (ctx) => {
+      if (!requireIntegration(ctx, 'PostgreSQL 16 + Redis 7', isInfraAvailable)) {
+        return;
       }
       await queue.obliterate({ force: true }).catch(() => {});
     });

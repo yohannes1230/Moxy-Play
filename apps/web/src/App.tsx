@@ -506,7 +506,7 @@ export const App: React.FC = () => {
               <div className="relative z-10 space-y-2">
                 <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-purple-500/20 text-purple-300 text-xs font-medium border border-purple-500/30">
                   <Sparkles className="w-3.5 h-3.5 text-purple-400" />
-                  <span>Multiplayer Arena & Game UI Active (Stage 7)</span>
+                  <span>Multiplayer Arena & Game UI Active</span>
                 </div>
                 <h2 className="text-xl font-bold text-white tracking-tight">
                   Welcome to Moxy Play, {player.displayName}!
@@ -699,7 +699,9 @@ export const App: React.FC = () => {
         {/* Onboarding Modal */}
         {showOnboarding && (
           <OnboardingModal
-            termsPlaceholder={onboarding.termsNoticePlaceholder}
+            termsNotice={onboarding.termsNotice}
+            termsUrl={onboarding.termsUrl}
+            privacyUrl={onboarding.privacyUrl}
             onAccept={handleAcceptTerms}
           />
         )}

@@ -129,9 +129,9 @@ export class PostgresAuthSessionRepository implements IAuthSessionRepository {
         const succ = succRows[0] ? this.mapRow(succRows[0]) : null;
         const successorUnused = Boolean(
           succ &&
-            !succ.replacedBySessionId &&
-            !succ.revokedAt &&
-            succ.expiresAt.getTime() > Date.now()
+          !succ.replacedBySessionId &&
+          !succ.revokedAt &&
+          succ.expiresAt.getTime() > Date.now()
         );
 
         if (rotatedAgeMs <= REFRESH_GRACE_WINDOW_MS && successorUnused && succ) {
@@ -348,9 +348,9 @@ export class InMemoryAuthSessionRepository implements IAuthSessionRepository {
       const succ = this.sessions.get(existing.replacedBySessionId);
       const successorUnused = Boolean(
         succ &&
-          !succ.replacedBySessionId &&
-          !succ.revokedAt &&
-          succ.expiresAt.getTime() > Date.now()
+        !succ.replacedBySessionId &&
+        !succ.revokedAt &&
+        succ.expiresAt.getTime() > Date.now()
       );
 
       if (rotatedAgeMs <= REFRESH_GRACE_WINDOW_MS && successorUnused && succ) {

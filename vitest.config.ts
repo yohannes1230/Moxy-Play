@@ -27,7 +27,7 @@ export default defineConfig({
       DATABASE_URL:
         process.env.DATABASE_URL ||
         'postgresql://moxy:moxy_dev_password@localhost:5433/moxy_play_dev',
-      REDIS_URL: 'redis://:moxy_redis_dev_secret@localhost:6379',
+      REDIS_URL: process.env.REDIS_URL || 'redis://:moxy_redis_dev_secret@localhost:6379',
       TELEGRAM_BOT_TOKEN: '123456789:ABCdefGHIjklMNOpqrsTUVwxyz',
       TELEGRAM_BOT_USERNAME: 'MOXYPLAYBot',
       TELEGRAM_BOT_NAME: 'Moxy Play',

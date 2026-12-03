@@ -1,5 +1,11 @@
 import type { PlayerRef, GameSetup, GameOutcome, DeadlineSpec } from '@moxy-play/shared';
-import type { ActionEnvelope, GameDefinition, SystemAction, ValidationResult } from '../types.js';
+import {
+  buildDeadlineId,
+  type ActionEnvelope,
+  type GameDefinition,
+  type SystemAction,
+  type ValidationResult,
+} from '../types.js';
 
 export type XOMark = 'X' | 'O';
 export type XOCell = XOMark | null;
@@ -386,7 +392,7 @@ export class XOEngine implements GameDefinition<XOState, XOAction, XOPublicState
 
     return {
       matchId: state.matchId,
-      deadlineId: `deadline-${state.stateVersion}`,
+      deadlineId: buildDeadlineId('xo', state.matchId, state.stateVersion)!,
       deadlineAtMs: state.deadlineAtMs,
       targetPlayerId: state.currentTurnPlayerId,
       policy: 'FORFEIT',

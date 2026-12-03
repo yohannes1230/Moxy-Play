@@ -1,6 +1,12 @@
 import { createHash } from 'node:crypto';
 import type { PlayerRef, GameSetup, GameOutcome, DeadlineSpec } from '@moxy-play/shared';
-import type { ActionEnvelope, GameDefinition, SystemAction, ValidationResult } from '../types.js';
+import {
+  buildDeadlineId,
+  type ActionEnvelope,
+  type GameDefinition,
+  type SystemAction,
+  type ValidationResult,
+} from '../types.js';
 
 export type RPSChoice = 'ROCK' | 'PAPER' | 'SCISSORS';
 
@@ -475,7 +481,7 @@ export class RockPaperScissorsEngine implements GameDefinition<
     if (state.status !== 'IN_PROGRESS') return null;
     return {
       matchId: state.matchId,
-      deadlineId: `deadline_${state.matchId}_${state.stateVersion}`,
+      deadlineId: buildDeadlineId('rps', state.matchId, state.stateVersion)!,
       deadlineAtMs: state.deadlineAtMs,
       policy: 'FORFEIT',
     };

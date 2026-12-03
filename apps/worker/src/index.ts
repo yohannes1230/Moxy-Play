@@ -92,11 +92,14 @@ async function main() {
     ? new PostgresAuthSessionRepository(sessionPurgeSql)
     : null;
   const sessionPurgeTimer = authSessionRepo
-    ? setInterval(() => {
-        void authSessionRepo.purgeExpiredAndRevokedSessions(7).catch((err) => {
-          console.error('[SessionPurge] Failed to purge expired auth sessions:', err);
-        });
-      }, 60 * 60 * 1000)
+    ? setInterval(
+        () => {
+          void authSessionRepo.purgeExpiredAndRevokedSessions(7).catch((err) => {
+            console.error('[SessionPurge] Failed to purge expired auth sessions:', err);
+          });
+        },
+        60 * 60 * 1000
+      )
     : null;
   sessionPurgeTimer?.unref?.();
 

@@ -1,6 +1,12 @@
 import { Chess } from 'chess.js';
 import type { PlayerRef, GameSetup, GameOutcome, DeadlineSpec } from '@moxy-play/shared';
-import type { ActionEnvelope, GameDefinition, SystemAction, ValidationResult } from '../types.js';
+import {
+  buildDeadlineId,
+  type ActionEnvelope,
+  type GameDefinition,
+  type SystemAction,
+  type ValidationResult,
+} from '../types.js';
 
 export type ChessColor = 'w' | 'b';
 
@@ -450,7 +456,7 @@ export class ChessEngine implements GameDefinition<ChessState, ChessAction, Ches
     if (state.status !== 'IN_PROGRESS') return null;
     return {
       matchId: state.matchId,
-      deadlineId: `deadline_${state.matchId}_${state.stateVersion}`,
+      deadlineId: buildDeadlineId('chess', state.matchId, state.stateVersion)!,
       deadlineAtMs: state.deadlineAtMs,
       targetPlayerId: state.currentTurnPlayerId,
       policy: 'FORFEIT',

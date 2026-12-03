@@ -8,6 +8,7 @@ import {
   PostgresMatchRepository,
 } from './matches.js';
 import { PostgresRoomRepository } from './rooms.js';
+import { requireIntegration } from '../testUtils/requireIntegration.js';
 
 describe('PostgreSQL Canonical Game Seeding & Foreign Key Integrity', { timeout: 30000 }, () => {
   const dbUrl =
@@ -46,9 +47,7 @@ describe('PostgreSQL Canonical Game Seeding & Foreign Key Integrity', { timeout:
   });
 
   beforeEach((ctx) => {
-    if (!isDbAvailable) {
-      ctx.skip();
-    }
+    requireIntegration(ctx, 'PostgreSQL', isDbAvailable);
   });
 
   afterAll(async () => {

@@ -2,11 +2,18 @@ import React, { useState } from 'react';
 import { ShieldCheck, Sparkles, CheckCircle2 } from 'lucide-react';
 
 interface OnboardingModalProps {
-  termsPlaceholder: string;
+  termsNotice?: string;
+  termsUrl?: string | null;
+  privacyUrl?: string | null;
   onAccept: () => Promise<void>;
 }
 
-export const OnboardingModal: React.FC<OnboardingModalProps> = ({ termsPlaceholder, onAccept }) => {
+export const OnboardingModal: React.FC<OnboardingModalProps> = ({
+  termsNotice,
+  termsUrl,
+  privacyUrl,
+  onAccept,
+}) => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -58,13 +65,30 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ termsPlacehold
           </div>
         </div>
 
-        {/* Legal Text Placeholder Notice */}
-        <div className="p-3 rounded-xl bg-purple-950/50 border border-purple-500/20 text-[11px] text-purple-200/90 leading-relaxed">
-          <p className="font-semibold text-purple-300 flex items-center gap-1.5 mb-1">
+        {/* Legal Notice & Policy Links */}
+        <div className="p-3 rounded-xl bg-purple-950/50 border border-purple-500/20 text-[11px] text-purple-200/90 leading-relaxed space-y-1.5">
+          <p className="font-semibold text-purple-300 flex items-center gap-1.5">
             <Sparkles className="w-3.5 h-3.5 text-purple-400" />
             Terms of Service & Privacy Notice
           </p>
-          <p className="italic text-slate-400">{termsPlaceholder}</p>
+          <p className="text-slate-300">
+            {termsNotice ||
+              'By proceeding to play free games on Moxy Play, you agree to our fair play guidelines and community rules.'}
+          </p>
+          {(termsUrl || privacyUrl) && (
+            <div className="flex items-center gap-3 pt-0.5 text-purple-300 underline">
+              {termsUrl && (
+                <a href={termsUrl} target="_blank" rel="noreferrer">
+                  Terms of Service
+                </a>
+              )}
+              {privacyUrl && (
+                <a href={privacyUrl} target="_blank" rel="noreferrer">
+                  Privacy Policy
+                </a>
+              )}
+            </div>
+          )}
         </div>
 
         {error && (

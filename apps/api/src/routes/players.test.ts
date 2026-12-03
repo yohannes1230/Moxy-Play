@@ -357,9 +357,11 @@ describe('Player Baseline & Lobby Routes', () => {
         expect(game.isPlayable).toBe(true);
       });
 
-      // Verify onboarding payload is present with terms placeholder
+      // Verify onboarding payload is present with terms notice and optional legal URLs
       expect(body.onboarding).toBeDefined();
-      expect(body.onboarding.termsNoticePlaceholder).toContain('DRAFT TERMS PLACEHOLDER');
+      expect(body.onboarding.termsNotice).toContain('fair play guidelines');
+      expect('termsUrl' in body.onboarding).toBe(true);
+      expect('privacyUrl' in body.onboarding).toBe(true);
     });
   });
 });

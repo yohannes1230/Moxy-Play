@@ -149,7 +149,9 @@ async function runRoomContractSuite(
     maxPlayers: 2,
   });
   const raceResults = await Promise.all(
-    extraUserIds.slice(0, 10).map((uid) => roomRepo.joinRoom({ roomId: raceRoom.room.id, userId: uid }))
+    extraUserIds
+      .slice(0, 10)
+      .map((uid) => roomRepo.joinRoom({ roomId: raceRoom.room.id, userId: uid }))
   );
   const raceSuccesses = raceResults.filter((r) => r.success).length;
   expect(raceSuccesses, `${label}: 10 concurrent joins for 1 free seat`).toBe(1);
@@ -231,7 +233,10 @@ describe('T1 & T2 Adversarial Private Room Auth, DTOs, Rate Limit & Match Channe
       const p3 = await pgPlayerRepo.bootstrapPlayer({ id: 991003, first_name: 'PG Outsider' });
       const pgExtras: string[] = [];
       for (let i = 0; i < 10; i++) {
-        const b = await pgPlayerRepo.bootstrapPlayer({ id: 991100 + i, first_name: `PG Racer ${i}` });
+        const b = await pgPlayerRepo.bootstrapPlayer({
+          id: 991100 + i,
+          first_name: `PG Racer ${i}`,
+        });
         pgExtras.push(b.player.id);
       }
       await runRoomContractSuite(

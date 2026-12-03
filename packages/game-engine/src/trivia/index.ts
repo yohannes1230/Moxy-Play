@@ -1,5 +1,24 @@
 import type { PlayerRef, GameSetup, GameOutcome, DeadlineSpec } from '@moxy-play/shared';
-import type { ActionEnvelope, GameDefinition, SystemAction, ValidationResult } from '../types.js';
+import {
+  buildDeadlineId,
+  type ActionEnvelope,
+  type GameDefinition,
+  type SystemAction,
+  type ValidationResult,
+} from '../types.js';
+import {
+  TRIVIA_QUESTIONS,
+  getEligibleTriviaQuestions,
+  validateTriviaQuestionBank,
+  type TriviaQuestionRecord,
+} from './questions.js';
+
+export {
+  TRIVIA_QUESTIONS,
+  getEligibleTriviaQuestions,
+  validateTriviaQuestionBank,
+  type TriviaQuestionRecord,
+};
 
 export interface TriviaQuestion {
   readonly id: string;
@@ -85,64 +104,42 @@ export interface TriviaPublicState {
   readonly legalActions: readonly TriviaAction[];
 }
 
-export const TRIVIA_QUESTION_POOL: readonly TriviaQuestion[] = [
-  {
-    id: 'q1',
-    category: 'Geography',
-    question: 'What is the capital city of Ethiopia?',
-    options: ['Addis Ababa', 'Nairobi', 'Cairo', 'Asmara'],
-    correctOptionIndex: 0,
-  },
-  {
-    id: 'q2',
-    category: 'Science',
-    question: 'Which planet is known as the Red Planet?',
-    options: ['Venus', 'Mars', 'Jupiter', 'Saturn'],
-    correctOptionIndex: 1,
-  },
-  {
-    id: 'q3',
-    category: 'Sports',
-    question: 'How many players are on a standard football (soccer) team on the pitch?',
-    options: ['9', '10', '11', '12'],
-    correctOptionIndex: 2,
-  },
-  {
-    id: 'q4',
-    category: 'History',
-    question: 'In which year did the Battle of Adwa take place?',
-    options: ['1896', '1936', '1889', '1941'],
-    correctOptionIndex: 0,
-  },
-  {
-    id: 'q5',
-    category: 'Technology',
-    question: 'What language was primarily designed by Brendan Eich in 1995?',
-    options: ['Python', 'Java', 'JavaScript', 'C++'],
-    correctOptionIndex: 2,
-  },
-  {
-    id: 'q6',
-    category: 'Science',
-    question: 'What is the chemical symbol for Gold?',
-    options: ['Ag', 'Au', 'Fe', 'Pb'],
-    correctOptionIndex: 1,
-  },
-  {
-    id: 'q7',
-    category: 'Geography',
-    question: 'What is the longest river in the world?',
-    options: ['Amazon', 'Nile', 'Yangtze', 'Mississippi'],
-    correctOptionIndex: 1,
-  },
-  {
-    id: 'q8',
-    category: 'Entertainment',
-    question: 'How many squares are there on a standard chessboard?',
-    options: ['48', '56', '64', '72'],
-    correctOptionIndex: 2,
-  },
-];
+export const TRIVIA_QUESTION_POOL: readonly TriviaQuestion[] = TRIVIA_QUESTIONS.map((q) => ({
+  id: q.id,
+  category: q.category,
+  question: q.question,
+  options: q.options,
+  correctOptionIndex: q.correctOptionIndex,
+}));
+
+export function shuffleQuestionOptions(
+  question: TriviaQuestion,
+  seedInput: number
+): { question: TriviaQuestion; nextSeed: number } {
+  let seed = seedInput >>> 0;
+  const indexed = question.options.map((text, idx) => ({
+    text,
+    isCorrect: idx === question.correctOptionIndex,
+  }));
+  for (let i = indexed.length - 1; i > 0; i--) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    const j = (seed >>> 16) % (i + 1);
+    const tmp = indexed[i]!;
+    indexed[i] = indexed[j]!;
+    indexed[j] = tmp;
+  }
+  const newCorrectIdx = indexed.findIndex((o) => o.isCorrect);
+  return {
+    question: {
+      id: question.id,
+      category: question.category,
+      question: question.question,
+      options: [indexed[0]!.text, indexed[1]!.text, indexed[2]!.text, indexed[3]!.text],
+      correctOptionIndex: newCorrectIdx,
+    },
+    nextSeed: seed,
+  };
+}
 
 export class QuickTriviaEngine implements GameDefinition<
   TriviaState,
@@ -183,8 +180,9 @@ export class QuickTriviaEngine implements GameDefinition<
       answeredAtMs: null,
     };
 
-    // Pick 5 questions deterministically from pool using matchId/serverTimestampMs seed
-    const pool = [...TRIVIA_QUESTION_POOL];
+    // Pick 5 unique eligible questions deterministically from pool using matchId/serverTimestampMs seed,
+    // and shuffle each question's 4 option positions deterministically from the same seed.
+    const pool = [...getEligibleTriviaQuestions()];
     const seedStr = `${options?.matchId || 'trivia'}:${options?.serverTimestampMs || 0}`;
     let seed = 2166136261;
     for (let i = 0; i < seedStr.length; i++) {
@@ -193,12 +191,17 @@ export class QuickTriviaEngine implements GameDefinition<
     }
     for (let i = pool.length - 1; i > 0; i--) {
       seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-      const j = seed % (i + 1);
+      const j = (seed >>> 16) % (i + 1);
       const tmp = pool[i]!;
       pool[i] = pool[j]!;
       pool[j] = tmp;
     }
-    const questions = pool.slice(0, 5);
+    const questions: TriviaQuestion[] = [];
+    for (const rawQ of pool.slice(0, 5)) {
+      const shuffled = shuffleQuestionOptions(rawQ, seed);
+      seed = shuffled.nextSeed;
+      questions.push(shuffled.question);
+    }
     const roundDurationMs = 15000;
     const serverTimestampMs = options?.serverTimestampMs || 0;
 
@@ -527,7 +530,7 @@ export class QuickTriviaEngine implements GameDefinition<
     if (state.status !== 'IN_PROGRESS') return null;
     return {
       matchId: state.matchId,
-      deadlineId: `deadline_${state.matchId}_${state.stateVersion}`,
+      deadlineId: buildDeadlineId('trivia', state.matchId, state.stateVersion)!,
       deadlineAtMs: state.deadlineAtMs,
       policy: 'AUTO_PASS',
     };

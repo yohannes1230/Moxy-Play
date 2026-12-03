@@ -65,7 +65,9 @@ export interface LobbyResponse {
     isComplete: boolean;
     requiredAction: 'ACCEPT_TERMS' | 'ACCOUNT_SUSPENDED' | 'NONE';
     termsVersion: string;
-    termsNoticePlaceholder: string;
+    termsUrl?: string | null;
+    privacyUrl?: string | null;
+    termsNotice?: string;
   };
   platform: {
     monetizationEnabled: boolean;

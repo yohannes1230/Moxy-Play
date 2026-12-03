@@ -1,4 +1,41 @@
-import type { PlayerRef, GameSetup, GameOutcome, DeadlineSpec, ActorType } from '@moxy-play/shared';
+import {
+  KNOWN_GAMES,
+  type PlayerRef,
+  type GameSetup,
+  type GameOutcome,
+  type DeadlineSpec,
+  type ActorType,
+} from '@moxy-play/shared';
+
+/**
+ * Single authoritative deadline ID builder shared by all game engines, the coordinator,
+ * and the periodic deadline reconciler.
+ */
+export function buildDeadlineId(
+  gameIdOrSlug: string,
+  matchId: string,
+  stateVersion: number
+): string | null {
+  if (gameIdOrSlug === KNOWN_GAMES.xo.id || gameIdOrSlug === 'xo') {
+    return `deadline-${stateVersion}`;
+  }
+  if (
+    gameIdOrSlug === KNOWN_GAMES.ludo.id ||
+    gameIdOrSlug === 'ludo' ||
+    gameIdOrSlug === KNOWN_GAMES.chess.id ||
+    gameIdOrSlug === 'chess' ||
+    gameIdOrSlug === KNOWN_GAMES['connect-four'].id ||
+    gameIdOrSlug === 'connect-four' ||
+    gameIdOrSlug === KNOWN_GAMES.rps.id ||
+    gameIdOrSlug === 'rps' ||
+    gameIdOrSlug === KNOWN_GAMES.trivia.id ||
+    gameIdOrSlug === 'trivia' ||
+    gameIdOrSlug === 'quick-trivia'
+  ) {
+    return `deadline_${matchId}_${stateVersion}`;
+  }
+  return null;
+}
 
 export type SystemAction =
   | {

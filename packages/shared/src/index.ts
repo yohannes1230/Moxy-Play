@@ -9,4 +9,5 @@ export * from './db/rooms.js';
 export * from './db/matches.js';
 export * from './db/authSessions.js';
 export * from './referrals/tokens.js';
+export * from './testUtils/requireIntegration.js';
 export { default as postgres } from 'postgres';

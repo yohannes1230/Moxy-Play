@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import { Redis } from 'ioredis';
+import { requireIntegration } from '@moxy-play/shared';
 import { RedisMatchmakingService } from './redisMatchmaking.js';
 import { RedisPresenceService } from './redisPresence.js';
 
@@ -31,8 +32,7 @@ describe('Redis 7 Infrastructure & Services Integration Tests', () => {
   });
 
   beforeEach(async (ctx) => {
-    if (!isRedisAvailable) {
-      ctx.skip();
+    if (!requireIntegration(ctx, 'Redis', isRedisAvailable)) {
       return;
     }
     // Flush test keys before each test

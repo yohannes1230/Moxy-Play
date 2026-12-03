@@ -1,5 +1,11 @@
 import type { PlayerRef, GameSetup, GameOutcome, DeadlineSpec } from '@moxy-play/shared';
-import type { ActionEnvelope, GameDefinition, SystemAction, ValidationResult } from '../types.js';
+import {
+  buildDeadlineId,
+  type ActionEnvelope,
+  type GameDefinition,
+  type SystemAction,
+  type ValidationResult,
+} from '../types.js';
 
 export type LudoRuleset = 'standard-et-v1' | 'quick-2p-v1';
 
@@ -538,7 +544,7 @@ export class LudoEngine implements GameDefinition<LudoState, LudoAction, LudoPub
     if (state.status !== 'IN_PROGRESS') return null;
     return {
       matchId: state.matchId,
-      deadlineId: `deadline_${state.matchId}_${state.stateVersion}`,
+      deadlineId: buildDeadlineId('ludo', state.matchId, state.stateVersion)!,
       deadlineAtMs: state.deadlineAtMs,
       targetPlayerId: state.currentTurnPlayerId,
       policy: 'AUTO_PASS',

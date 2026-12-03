@@ -31,13 +31,13 @@ export function createBot(
       targetUrl = `${webAppUrl}?startapp=${encodeURIComponent(payload)}`;
     }
 
-    const keyboard = new InlineKeyboard().webApp('🎮 Launch Preview', targetUrl);
+    const keyboard = new InlineKeyboard().webApp('🎮 Play Moxy Play', targetUrl);
 
     await ctx.reply(
       `👋 Welcome to *Moxy Play*!\n\n` +
         `Play. Challenge. Win.\n\n` +
-        `We are building the premier free-to-play Telegram multiplayer gaming platform. Game engines are currently in active preparation.\n\n` +
-        `Tap below to explore the preview Mini App! 🎮`,
+        `Jump into live free-to-play multiplayer matches on Telegram — XO, Ludo, Chess, Connect Four, Rock Paper Scissors, and Quick Trivia.\n\n` +
+        `Tap below to open the arena! 🎮`,
       {
         parse_mode: 'Markdown',
         reply_markup: keyboard,
@@ -47,19 +47,18 @@ export function createBot(
 
   // Command: /games
   bot.command('games', async (ctx) => {
-    const keyboard = new InlineKeyboard().webApp('🎲 Preview Game Catalog', env.WEB_APP_URL);
+    const keyboard = new InlineKeyboard().webApp('🎲 Open Game Catalog', env.WEB_APP_URL);
 
     await ctx.reply(
-      `🎯 *Moxy Play Catalog (In Active Preparation)*\n\n` +
-        `Our multiplayer games are currently being prepared for upcoming releases:\n\n` +
-        `• ⭕❌ *XO (Tic-Tac-Toe)* — Turn-based tactical duels (In Scaffolding)\n` +
-        `• 🎲 *Ludo* — Classic 2-4 player board game (Planned)\n` +
-        `• ♟️ *Chess* — Classic strategic 2-player board game (Planned)\n` +
-        `• 🔴🟡 *Connect Four* — Vertical 4-in-a-row line strategy (Planned)\n` +
-        `• ✂️ *Rock Paper Scissors* — Quick simultaneous rounds (Planned)\n` +
-        `• 🧠 *Quick Trivia* — Real-time multiplayer trivia (Planned)\n\n` +
-        `All games are currently under active development and are not yet playable.\n` +
-        `Tap below to preview the catalog shell:`,
+      `🎯 *Moxy Play Game Catalog*\n\n` +
+        `All 6 multiplayer games are live and free to play:\n\n` +
+        `• ⭕❌ *XO (Tic-Tac-Toe)* — Fast turn-based tactical duels\n` +
+        `• 🎲 *Ludo* — Classic multiplayer race-to-home board game\n` +
+        `• ♟️ *Chess* — Timed strategic 2-player matches\n` +
+        `• 🔴🟡 *Connect Four* — Vertical 4-in-a-row line strategy\n` +
+        `• ✂️ *Rock Paper Scissors* — Quick simultaneous rounds\n` +
+        `• 🧠 *Quick Trivia* — Fast-paced multiplayer quiz rounds\n\n` +
+        `Tap below to launch Moxy Play and start a match:`,
       {
         parse_mode: 'Markdown',
         reply_markup: keyboard,

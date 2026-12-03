@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { Redis } from 'ioredis';
+import { requireIntegration } from '@moxy-play/shared';
 import {
   createReadyCheckQueue,
   createReadyCheckWorker,
@@ -36,8 +37,7 @@ describe('BullMQ Ready-Check Queue & Worker Integration', () => {
   });
 
   it('duly resolves an expired ready check in Redis via BullMQ worker', async (ctx) => {
-    if (!isRedisAvailable) {
-      ctx.skip();
+    if (!requireIntegration(ctx, 'Redis', isRedisAvailable)) {
       return;
     }
     const queue = createReadyCheckQueue(redisUrl);

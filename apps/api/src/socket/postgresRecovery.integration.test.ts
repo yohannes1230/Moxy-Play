@@ -6,6 +6,7 @@ import {
   ensureCanonicalGames,
   KNOWN_GAMES,
   postgres,
+  requireIntegration,
 } from '@moxy-play/shared';
 import { MultiGameMatchCoordinator } from './multiGameCoordinator.js';
 
@@ -78,12 +79,7 @@ describe('PostgreSQL 16 Durable State Recovery Integration Tests', { timeout: 45
   });
 
   beforeEach((ctx) => {
-    if (!isDbAvailable) {
-      if (process.env.FAIL_ON_SKIPPED_INTEGRATION === '1') {
-        throw new Error('FAIL_ON_SKIPPED_INTEGRATION=1: PostgreSQL 16 unavailable');
-      }
-      ctx.skip();
-    }
+    requireIntegration(ctx, 'PostgreSQL 16', isDbAvailable);
   });
 
   afterAll(async () => {

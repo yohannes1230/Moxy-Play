@@ -329,7 +329,10 @@ export class PostgresRoomRepository implements IRoomRepository {
           ? constantTimeHexEqual(hashToken(params.roomCode), String(room.room_code_hash))
           : false;
         const tokenMatched = params.inviteToken
-          ? constantTimeHexEqual(hashInviteToken(params.inviteToken), String(room.invite_token_hash))
+          ? constantTimeHexEqual(
+              hashInviteToken(params.inviteToken),
+              String(room.invite_token_hash)
+            )
           : false;
 
         if ((params.roomCode && !codeMatched) || (params.inviteToken && !tokenMatched)) {

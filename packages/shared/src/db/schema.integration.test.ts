@@ -1,8 +1,9 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import postgres from 'postgres';
 import { runMigrations } from './migrate.js';
 import { sanitizeConnectionUrl } from './utils.js';
 import { PostgresReferralTokenRepository } from '../referrals/tokens.js';
+import { requireIntegration } from '../testUtils/requireIntegration.js';
 
 /**
  * DATABASE INTEGRATION TESTS (POSTGRESQL ENGINE CONSTRAINTS)
@@ -86,16 +87,14 @@ describe('PostgreSQL Constraint Enforcement (Integration Tests)', { timeout: 200
       }
       isConnected = false;
 
-      if (process.env.RUN_DB_TESTS === '1') {
-        throw new Error(
-          `[DATABASE INTEGRATION TEST HARD FAILURE] RUN_DB_TESTS=1 is configured, but PostgreSQL is unreachable at ${sanitizeConnectionUrl(dbUrl)}. Error: ${err instanceof Error ? err.message : String(err)}`
-        );
-      } else {
-        console.warn(
-          `[INTEGRATION TEST NOTICE] PostgreSQL is not reachable at ${sanitizeConnectionUrl(dbUrl)}. Tests will be marked as SKIPPED. To enforce database test execution in CI/local, set RUN_DB_TESTS=1.`
-        );
-      }
+      console.warn(
+        `[INTEGRATION TEST NOTICE] PostgreSQL is not reachable at ${sanitizeConnectionUrl(dbUrl)}.`
+      );
     }
+  });
+
+  beforeEach((ctx) => {
+    requireIntegration(ctx, 'PostgreSQL', Boolean(isConnected && sql));
   });
 
   afterAll(async () => {

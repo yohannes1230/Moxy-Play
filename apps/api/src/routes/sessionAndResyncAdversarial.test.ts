@@ -210,12 +210,16 @@ describe('T3 Session E2E & T4 Resync Hardening Adversarial Tests', () => {
     await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
     const port = (httpServer.address() as { port: number }).port;
 
-    const token = jwt.sign({ sub: outsiderId, displayName: 'Outsider', status: 'ACTIVE' }, jwtSecret, {
-      algorithm: 'HS256',
-      issuer: 'moxy-play-api',
-      audience: 'moxy-play-client',
-      expiresIn: '1h',
-    });
+    const token = jwt.sign(
+      { sub: outsiderId, displayName: 'Outsider', status: 'ACTIVE' },
+      jwtSecret,
+      {
+        algorithm: 'HS256',
+        issuer: 'moxy-play-api',
+        audience: 'moxy-play-client',
+        expiresIn: '1h',
+      }
+    );
 
     const socket = Client(`http://127.0.0.1:${port}`, {
       auth: { token },

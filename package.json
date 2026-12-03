@@ -11,8 +11,8 @@
   },
   "scripts": {
     "build": "pnpm --filter \"@moxy-play/*\" run build",
-    "typecheck": "pnpm --recursive run typecheck",
-    "lint": "eslint \"{apps,packages}/**/*.{ts,tsx}\"",
+    "typecheck": "pnpm --filter \"./packages/*\" run build && pnpm --recursive run typecheck",
+    "lint": "eslint \"{apps,packages}/**/*.{ts,tsx}\" && node scripts/lint-user-strings.mjs",
     "format": "prettier --check \"{apps,packages,docs}/**/*.{ts,tsx,json,md}\"",
     "format:fix": "prettier --write \"{apps,packages,docs}/**/*.{ts,tsx,json,md}\"",
     "test": "vitest run",

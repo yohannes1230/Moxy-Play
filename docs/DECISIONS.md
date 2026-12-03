@@ -428,6 +428,46 @@
 
 ---
 
+### ADR-038: Private Room Locator Auth, End-to-End Session Grace/Cap/Purge & Resync Hardening
+
+- **Status:** ACCEPTED & IMPLEMENTED
+- **Date:** 2026-11-28
+- **Context:** Stage 7 closure review identified that caller-asserted `authorizedByInviteOrCode` could bypass private room checks, DTOs needed strict hash omission (`roomCodeHash`, `inviteTokenHash`), refresh token rotation needed a lost-response grace window + per-user family cap + expired-session purge, sockets needed in-band JWT refresh, and `match:resync` needed outer error handling and flood protection.
+- **Decision:**
+  1. Removed `authorizedByInviteOrCode` from `IRoomRepository.joinRoom()`; `PostgresRoomRepository` and `InMemoryRoomRepository` verify `roomId` + `roomCode`/`inviteToken` + `scrypt` password inside the `FOR UPDATE` join transaction using `constantTimeHexEqual`, returning `SafeRoomDto` without secret hashes.
+  2. Added Redis-backed fixed-window rate limiters (`apps/api/src/utils/rateLimiter.ts`) on `POST /rooms/join`, socket `room:join`, `POST /auth/refresh`, `POST /auth/logout`, and `match:resync` (`5/10s` per socket + 30s unknown-ID cache), and restricted active-match channel joins to authorized participants.
+  3. Added migration `0008_auth_sessions_grace_and_index_cleanup.sql`, 30s lost-response grace window (only while successor is unused), 5-family active cap per user, hourly worker purge (>7 days), socket `session:expiring` + `auth:refresh`, and client `sessionManager.ts` + 3-state `ReconnectBanner`.
+- **Specification Reference:** Spec v1.4 §6.5, §9.2, §10.2
+
+---
+
+### ADR-039: Transient vs Permanent Timer Failure Policy, Dispute Auto-Close & Complete Cache Eviction
+
+- **Status:** ACCEPTED & IMPLEMENTED
+- **Date:** 2026-11-28
+- **Context:** Reconciling any failed BullMQ timer job directly to `DISPUTED` risked disputing healthy matches during transient PostgreSQL/Redis outages, `DISPUTED` matches lacked an automatic cleanup window, and completed match entries needed guaranteed eviction.
+- **Decision:**
+  1. Permanent failures (`PermanentTimeoutError`, invalid job payloads) throw BullMQ `UnrecoverableError` prefixed with `PERMANENT:`. Transient failures are requeued by `PeriodicDeadlineReconciler` via `requeueFailedTimer()` for up to `5` generations (`TIMER_REQUEUE_BASE_DELAY_MS`, default `5000ms * generation` capped at `30s`) before transitioning to `DISPUTED`.
+  2. `autoCloseStaleDisputedMatches(15 * 60 * 1000)` transitions `DISPUTED` matches older than 15 minutes to `ABANDONED` (`reason: 'AUTO_CLOSED_DISPUTE'`) and closes their rooms (`COMPLETED`); `ActiveMatchView.tsx` renders a `Match Paused for Review` screen on `MATCH_DISPUTED`.
+  3. `MultiGameMatchCoordinator.finalizeMatch(matchId)` schedules a `5`-minute `unref()`ed eviction timer from all terminal paths, bounds `restoreFailureCodes` and `pendingActivationCleanups` (`maxTrackedFailures = 500`), exposes `cacheStats()`, and removes the legacy `xoCoordinator` fallback from `socket/index.ts`.
+- **Specification Reference:** Spec v1.4 §10.4, §10.6A, §11.1
+
+---
+
+### ADR-040: CI Parity, Trivia Content Gate, User-Copy Linter & Single-Node Redis Boundaries
+
+- **Status:** ACCEPTED & IMPLEMENTED
+- **Date:** 2026-11-28
+- **Context:** Stage 7 closure required zero silent skips in CI integration suites, a large reviewed-gated trivia bank, removal of placeholder/stage user copy, unified deadline ID generation, and explicit operational boundary documentation.
+- **Decision:**
+  1. Exported `requireIntegration(ctx, dependencyName, available)` from `@moxy-play/shared` across all integration suites (throwing when `FAIL_ON_SKIPPED_INTEGRATION=1` or `CI=true`), honored `process.env.REDIS_URL` in `vitest.config.ts`, made `pnpm typecheck` build workspace libraries first, and added `pnpm audit --prod --audit-level=high` + Vitest JSON artifact upload in `.github/workflows/ci.yml`.
+  2. Moved trivia questions to `packages/game-engine/src/trivia/questions.ts` (152 validated EN/AM questions, `reviewed: false` blocked outside `development`/`test`, `docs/TRIVIA_REVIEW_CHECKLIST.md`, seeded option-order shuffle).
+  3. Updated `/start`, `/games`, onboarding legal notice (`TERMS_URL`/`PRIVACY_URL`, `docs/LEGAL_COPY_NEEDED.md`), removed `(Stage 7)` UI banner, added `scripts/lint-user-strings.mjs` to `pnpm lint`, and unified all 6 engines + reconciler on `buildDeadlineId()`.
+  4. **Operational Boundaries (Single-Node Redis & Ready-Check Timers):** `RedisMatchmakingService` Lua `EVAL` scripts operate across `mm:queue:*` and `mm:session:*` keys and therefore require a single-node Redis / non-clustered Redis topology (Redis Cluster multi-key hash-slot routing is out of scope until Stage 8). Ready-check `setTimeout` callbacks run in-process on the API node alongside the BullMQ ready-check worker; horizontal multi-node API scaling requires `@socket.io/redis-adapter` in Stage 8.
+- **Specification Reference:** Spec v1.4 §9.1, §10.2, §12.1, §12.2
+
+---
+
 ## 2. Proposed Architectural Enhancements (Pending Staged Approval)
 
 _The following items are proposals for future phases. They are NOT active requirements for the MVP launch._

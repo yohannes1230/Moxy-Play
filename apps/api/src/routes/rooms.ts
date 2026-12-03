@@ -148,10 +148,7 @@ export const roomRoutes: FastPluginAsync = async (app) => {
 
       if (!joinResult.success) {
         const userHash = crypto.createHash('sha256').update(player.id).digest('hex').slice(0, 12);
-        request.log.warn(
-          { userHash, code: joinResult.error?.code },
-          'Room join attempt rejected'
-        );
+        request.log.warn({ userHash, code: joinResult.error?.code }, 'Room join attempt rejected');
         const statusCode =
           joinResult.error?.code === 'ROOM_NOT_FOUND'
             ? 404

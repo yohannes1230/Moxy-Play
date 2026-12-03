@@ -13,6 +13,7 @@ import {
   ensureCanonicalGames,
   KNOWN_GAMES,
   postgres,
+  requireIntegration,
 } from '@moxy-play/shared';
 import { Queue, Worker } from 'bullmq';
 import { createMatchTimeoutHandler } from '@moxy-play/game-engine';
@@ -140,9 +141,7 @@ describe(
     });
 
     beforeEach((ctx) => {
-      if (!isInfraAvailable) {
-        ctx.skip();
-      }
+      requireIntegration(ctx, 'PostgreSQL 16 + Redis 7', isInfraAvailable);
     });
 
     afterAll(async () => {
