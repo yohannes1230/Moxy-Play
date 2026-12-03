@@ -36,4 +36,12 @@
 
 ## 2. Deferred Future-Stage Enhancements (Stage 8+ — Not Authorized in Stage 7)
 
-- **P1-4 / P1-5 (Multi-Instance Socket.IO Adapter & Distributed Rate Limiting):** Owner: Backend Infrastructure (Stage 8 Production Hardening). Plan: Wire `@socket.io/redis-adapter` and Redis-backed rate limiting (`@fastify/rate-limit` + socket action throttling), verified with multi-process API cluster load tests.
+- **P1-4 / P1-5 (Multi-Instance Socket.IO Adapter & Distributed Rate Limiting):** Tracked as `TD-004` in `docs/TECHNICAL_DEBT_REGISTER.md` (Owner: Backend Infrastructure, Stage 9 / Horizontal Scaling).
+
+---
+
+## 3. Stage 7 Conditional Closure & Stage 8 Authorization
+
+- **Stage 7 Status:** **CONDITIONALLY CLOSED** (3 December 2026) — all confirmed `P0` defects (`F-01`..`F-13`) and critical `P1` remediation items (`F-14`..`F-16`) resolved and verified (`59/59` test files, `390/390` tests passing on live PostgreSQL 16 & Redis 7; `750/750` headless simulations passing).
+- **Deferred Items:** Tracked in `docs/TECHNICAL_DEBT_REGISTER.md` (`TD-001`..`TD-006`).
+- **Stage 8 Status:** **AUTHORIZED** — Security, Stress Testing & Simulations (Spec v1.4 §20).

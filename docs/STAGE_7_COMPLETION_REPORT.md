@@ -390,3 +390,17 @@ With all Stage 7 persistence, timeout durability, terminal-state atomicity, and 
 - [x] **Monetization Restrictions:** Hard-disabled (`MVP_MONETIZATION_ENABLED = false`).
 
 **Pending Independent Source Review Before Stage 8 Authorization.**
+
+---
+
+## 17. Stage 7 Conditional Closure & Stage 8 Authorization (3 December 2026)
+
+- **Stage 7 Status:** **CONDITIONALLY CLOSED** by owner authorization for development progression.
+- **Completed Final Remediation (`F-12`..`F-16`, `ADR-041`):**
+  - `declineReady` participant authorization (`NOT_PARTICIPANT`) and socket rejection (`READY_CHECK_DECLINE_REJECTED`).
+  - Authoritative Redis `TIME` ready-check deadlines (`confirmReady`, `declineReady`, `resolveExpiredCheck`, `recoverExpiredReadyChecks`).
+  - Single atomic Lua `joinQueue` matching (`joinAndMatchScript`) preserving FIFO order.
+  - Removal of unapproved 15-minute `DISPUTED -> ABANDONED` auto-close per Spec v1.4 §184/§344/§829/§1275.
+  - 30-day `DELETION_PENDING` PII scrub (`purgeExpiredDeletionPendingUsers`) wired into `apps/worker/src/index.ts`.
+- **Technical Debt:** Remaining non-critical / pre-launch items (`TD-001`..`TD-006`) are formally recorded in `docs/TECHNICAL_DEBT_REGISTER.md`.
+- **Stage 8 Status:** **AUTHORIZED** — Security, Stress Testing & Simulations.
