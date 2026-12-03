@@ -189,7 +189,10 @@ export class BullMQWorkerTimerScheduler implements IMatchTimerScheduler {
       return { requeued: false, generation: 0 };
     }
 
-    const client = await this.queue.client;
+    const client = (await this.queue.client) as unknown as {
+      incr(key: string): Promise<number>;
+      expire(key: string, seconds: number): Promise<number>;
+    };
     const genKey = `timer_requeue_gen:${jobId}`;
     const generation = await client.incr(genKey);
     await client.expire(genKey, 3600).catch(() => {});

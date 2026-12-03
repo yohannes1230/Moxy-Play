@@ -16,8 +16,6 @@ import {
 } from './timers.js';
 import { loadEnv } from '@moxy-play/config';
 
-const RUN_DB_TESTS = process.env.RUN_DB_TESTS === '1';
-
 describe('T5 Timer Failure Policy & DISPUTED Lifecycle', () => {
   process.env.TIMER_REQUEUE_BASE_DELAY_MS = '20';
   const env = loadEnv();
@@ -39,7 +37,7 @@ describe('T5 Timer Failure Policy & DISPUTED Lifecycle', () => {
         id: matchId,
         roomId,
         gameId,
-        gameSlug: 'xo',
+        rulesetVersion: 'standard-v1',
         seed: 't5-seed-1',
         initialStateVersion: 0,
         activeDeadlineAt: new Date(Date.now() + 60_000),
@@ -122,7 +120,7 @@ describe('T5 Timer Failure Policy & DISPUTED Lifecycle', () => {
           id: permMatchId,
           roomId: randomUUID(),
           gameId,
-          gameSlug: 'xo',
+          rulesetVersion: 'standard-v1',
           seed: 't5-seed-2',
           initialStateVersion: 0,
           activeDeadlineAt: new Date(Date.now() + 60_000),
@@ -204,14 +202,7 @@ describe('T5 Timer Failure Policy & DISPUTED Lifecycle', () => {
 
       step = 'createMatch';
       await pgMatchRepo.createMatchWithInitialSnapshot(
-        {
-          id: matchId,
-          roomId,
-          gameId,
-          gameSlug: 'xo',
-          rulesetVersion: 'standard-v1',
-          seed: 't5-autoclose',
-        },
+        { id: matchId, roomId, gameId, rulesetVersion: 'standard-v1', seed: 't5-autoclose' },
         { status: 'IN_PROGRESS' }
       );
       step = 'markMatchDisputed';
