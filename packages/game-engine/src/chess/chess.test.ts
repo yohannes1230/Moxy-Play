@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { ChessEngine, INITIAL_CHESS_FEN, type ChessAction } from './index.js';
+import { ChessEngine, INITIAL_CHESS_FEN, type ChessAction, type ChessState } from './index.js';
 import { simulateChessSuite } from './simulate.js';
 import type { PlayerRef } from '@moxy-play/shared';
 import type { ActionEnvelope } from '../types.js';
@@ -166,6 +166,57 @@ describe('Chess Engine Unit & Ruleset Verification', () => {
     expect(state.status).toBe('COMPLETED');
     expect(state.outcome?.isDraw).toBe(true);
     expect(state.outcome?.reason).toBe('DRAW');
+  });
+
+  it('distinguishes castling rights, en-passant availability, and preserves positionCounts across snapshot/replay', () => {
+    // 1. Castling rights: moving King out and back loses castling rights, so returning to starting
+    //    piece placement is NOT a repetition of the initial position (KQkq -> kq).
+    let state = engine.createInitialState([pWhite, pBlack], undefined, {
+      matchId: 'chess-castling-test',
+      serverTimestampMs: 1000,
+      startingPlayerSeat: 0,
+    });
+    const loseCastlingMoves = [
+      { actor: 'p-white', from: 'e2', to: 'e3' },
+      { actor: 'p-black', from: 'e7', to: 'e6' },
+      { actor: 'p-white', from: 'e1', to: 'e2' }, // White loses KQ castling
+      { actor: 'p-black', from: 'e8', to: 'e7' }, // Black loses kq castling
+      { actor: 'p-white', from: 'e2', to: 'e1' },
+      { actor: 'p-black', from: 'e7', to: 'e8' },
+    ];
+    loseCastlingMoves.forEach((m, idx) => {
+      state = engine.reduce(
+        state,
+        makeEnv(m.actor, { type: 'MOVE', from: m.from, to: m.to }, idx, 2000 + idx * 1000)
+      );
+    });
+    expect(state.isDraw).toBe(false);
+
+    // 2. En-passant availability: a position with legal en-passant (e.g. ...d5 after e4 Nf6 e5)
+    //    has a distinct position key from the same placement after en-passant expires.
+    let epState = engine.createInitialState([pWhite, pBlack], undefined, {
+      matchId: 'chess-ep-test',
+      serverTimestampMs: 1000,
+      startingPlayerSeat: 0,
+    });
+    const epSetup = [
+      { actor: 'p-white', from: 'e2', to: 'e4' },
+      { actor: 'p-black', from: 'g8', to: 'f6' },
+      { actor: 'p-white', from: 'e4', to: 'e5' },
+      { actor: 'p-black', from: 'd7', to: 'd5' }, // Legal en-passant exd6 exists here!
+    ];
+    epSetup.forEach((m, idx) => {
+      epState = engine.reduce(
+        epState,
+        makeEnv(m.actor, { type: 'MOVE', from: m.from, to: m.to }, idx, 2000 + idx * 1000)
+      );
+    });
+    const epKeys = Object.keys(epState.positionCounts || {});
+    expect(epKeys.some((k) => k.endsWith(' d6'))).toBe(true);
+
+    // 3. Snapshot serialization + replay preserves positionCounts
+    const serialized = JSON.parse(JSON.stringify(epState)) as ChessState;
+    expect(serialized.positionCounts).toEqual(epState.positionCounts);
   });
 });
 

@@ -555,18 +555,25 @@ describe(
         expect(s2?.status).toBe('CANCELLED');
         expect(s2?.cancelReason).toBe('DECLINED');
 
-        // 3. Concurrent confirmReady + resolveExpiredCheck
-        await mm.joinQueue({ userId: u5, displayName: 'P5', gameSlug: 'chess' });
-        const j6 = await mm.joinQueue({ userId: u6, displayName: 'P6', gameSlug: 'chess' });
-        const m3 = j6.match!.matchId;
+        // 3. Concurrent confirmReady + resolveExpiredCheck after deadline elapses
+        let expNow = 1_700_000_000_000;
+        const mmExp = new RedisMatchmakingService(redisUrl, { nowMs: () => expNow });
+        try {
+          await mmExp.joinQueue({ userId: u5, displayName: 'P5', gameSlug: 'chess' });
+          const j6 = await mmExp.joinQueue({ userId: u6, displayName: 'P6', gameSlug: 'chess' });
+          const m3 = j6.match!.matchId;
 
-        await Promise.all([
-          mm.confirmReady({ matchId: m3, userId: u5 }),
-          mm.resolveExpiredCheck(m3),
-        ]);
-        const s3 = await mm.getReadyCheck(m3);
-        expect(s3?.status).toBe('CANCELLED');
-        expect(s3?.cancelReason).toBe('TIMEOUT');
+          expNow += 5001;
+          await Promise.all([
+            mmExp.confirmReady({ matchId: m3, userId: u5 }),
+            mmExp.resolveExpiredCheck(m3),
+          ]);
+          const s3 = await mmExp.getReadyCheck(m3);
+          expect(s3?.status).toBe('CANCELLED');
+          expect(s3?.cancelReason).toBe('TIMEOUT');
+        } finally {
+          await mmExp.close();
+        }
       } finally {
         await mm.close();
       }

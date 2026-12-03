@@ -226,7 +226,6 @@ export interface IMatchRepository {
   ): Promise<void>;
   markActivationFailed?(id: string, errorMessage: string): Promise<boolean>;
   markMatchDisputed?(id: string, details: MatchDisputeDetails): Promise<boolean>;
-  autoCloseStaleDisputedMatches?(maxAgeMs?: number): Promise<number>;
   cleanupOrphanedFailedActivations?(): Promise<number>;
   updateDeadline(id: string, deadlineAt: Date | null): Promise<void>;
 }
@@ -617,77 +616,6 @@ export class PostgresMatchRepository implements IMatchRepository {
     return Array.isArray(updated) && updated.length === 1;
   }
 
-  public async autoCloseStaleDisputedMatches(maxAgeMs = 15 * 60 * 1000): Promise<number> {
-    const ageSeconds = Math.max(1, Math.floor(maxAgeMs / 1000));
-    const closedAtMs = Date.now();
-    const patchJson = JSON.stringify({
-      reason: 'AUTO_CLOSED_DISPUTE',
-      autoClosedAtMs: closedAtMs,
-    });
-
-    if (this.client) {
-      return await this.client.begin(async (tx) => {
-        const stale = await tx<{ id: string; roomId: string }[]>`
-          UPDATE matches
-          SET status = 'ABANDONED',
-              active_deadline_at = NULL,
-              ended_at = NOW(),
-              result = COALESCE(result, '{}'::jsonb) || ${patchJson}::jsonb
-          WHERE status = 'DISPUTED'
-            AND COALESCE(ended_at, started_at) <= NOW() - (${ageSeconds} * INTERVAL '1 second')
-          RETURNING id, room_id AS "roomId"
-        `;
-
-        if (!Array.isArray(stale) || stale.length === 0) {
-          return 0;
-        }
-
-        const roomIds = Array.from(new Set(stale.map((r) => r.roomId).filter(Boolean)));
-        for (const roomId of roomIds) {
-          await tx`
-            UPDATE rooms
-            SET status = 'COMPLETED',
-                ended_at = NOW()
-            WHERE id = ${roomId}::uuid
-              AND status IN ('IN_PROGRESS', 'READY', 'WAITING')
-          `;
-        }
-
-        return stale.length;
-      });
-    }
-
-    return await this.db.transaction(async (tx: typeof this.db) => {
-      const stale = (await tx.execute(sql`
-        UPDATE matches
-        SET status = 'ABANDONED',
-            active_deadline_at = NULL,
-            ended_at = NOW(),
-            result = COALESCE(result, '{}'::jsonb) || ${patchJson}::jsonb
-        WHERE status = 'DISPUTED'
-          AND COALESCE(ended_at, started_at) <= NOW() - (${ageSeconds} * INTERVAL '1 second')
-        RETURNING id, room_id AS "roomId"
-      `)) as Array<{ id: string; roomId: string }>;
-
-      if (!Array.isArray(stale) || stale.length === 0) {
-        return 0;
-      }
-
-      const roomIds = Array.from(new Set(stale.map((r) => r.roomId).filter(Boolean)));
-      for (const roomId of roomIds) {
-        await tx.execute(sql`
-          UPDATE rooms
-          SET status = 'COMPLETED',
-              ended_at = NOW()
-          WHERE id = ${roomId}::uuid
-            AND status IN ('IN_PROGRESS', 'READY', 'WAITING')
-        `);
-      }
-
-      return stale.length;
-    });
-  }
-
   public async cleanupOrphanedFailedActivations(): Promise<number> {
     const updated = await this.db
       .update(schema.matches)
@@ -975,31 +903,6 @@ export class InMemoryMatchRepository implements IMatchRepository {
       disputedAtMs: Date.now(),
     };
     return true;
-  }
-
-  public async autoCloseStaleDisputedMatches(maxAgeMs = 15 * 60 * 1000): Promise<number> {
-    const cutoffMs = Date.now() - Math.max(1000, maxAgeMs);
-    let closed = 0;
-    for (const match of this.matches.values()) {
-      if (match.status !== 'DISPUTED') continue;
-      const disputedAtMs = (match.endedAt ?? match.startedAt).getTime();
-      if (disputedAtMs <= cutoffMs) {
-        match.status = 'ABANDONED';
-        match.activeDeadlineAt = null;
-        match.endedAt = new Date();
-        const prev =
-          match.result && typeof match.result === 'object'
-            ? (match.result as Record<string, unknown>)
-            : {};
-        match.result = {
-          ...prev,
-          reason: 'AUTO_CLOSED_DISPUTE',
-          autoClosedAtMs: Date.now(),
-        };
-        closed++;
-      }
-    }
-    return closed;
   }
 
   public async cleanupOrphanedFailedActivations(): Promise<number> {

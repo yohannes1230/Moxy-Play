@@ -468,6 +468,19 @@
 
 ---
 
+### ADR-041: Stage 7 Adaptive Final Correctness & Security Remediation
+
+- **Status:** ACCEPTED & IMPLEMENTED
+- **Date:** 2026-12-03
+- **Context:** Final Stage 7 source inspection identified missing participant authorization in `declineReady`, non-authoritative ready-check deadlines in Redis Lua scripts, non-atomic `joinQueue` matching, an unapproved 15-minute `DISPUTED -> ABANDONED` auto-close contradicting Spec v1.4, and deferred 30-day `DELETION_PENDING` PII scrubbing.
+- **Decision:**
+  1. **Redis Ready-Check Authorization, Deadlines & Atomicity:** Updated `RedisMatchmakingService` (`apps/api/src/services/redisMatchmaking.ts`), `InMemoryMatchmakingService` (`apps/api/src/services/matchmaking.ts`), and `matchmaking:ready_decline` (`apps/api/src/socket/index.ts`) so `declineReady` verifies participant membership before any state mutation (`NOT_PARTICIPANT`), `joinQueue` executes in a single atomic Lua script (`joinAndMatchScript`), and `confirmReady`/`declineReady`/`resolveExpiredCheck` enforce Redis server `TIME` deadlines (with `mm:deadlines` ZSET and `recoverExpiredReadyChecks()` preserving original deadlines).
+  2. **Preservation of `DISPUTED` Matches:** Removed `autoCloseStaleDisputedMatches` from `IMatchRepository`, `PostgresMatchRepository`, `InMemoryMatchRepository`, and `PeriodicDeadlineReconciler`. Per Spec v1.4 §184, §344, §829, and §1275, the 15-minute cleanup window applies only to stuck rooms, while `DISPUTED` matches remain preserved in dispute review until explicitly resolved.
+  3. **30-Day `DELETION_PENDING` PII Scrub:** Added `purgeExpiredDeletionPendingUsers(now)` in `packages/shared/src/db/players.ts` (wired into `apps/worker/src/index.ts` hourly maintenance) to scrub personal fields (`status = 'DELETED'`, `display_name = 'Deleted User'`, `telegram_username = NULL`, `avatar_url = NULL`, unique negative `telegram_user_id`), delete `auth_sessions` and `user_consents`, and preserve `users.id` alongside `matches`, `game_events`, and `ledger` audit records.
+- **Specification Reference:** Spec v1.4 §314, §829, §946, §1275, §1278
+
+---
+
 ## 2. Proposed Architectural Enhancements (Pending Staged Approval)
 
 _The following items are proposals for future phases. They are NOT active requirements for the MVP launch._

@@ -903,13 +903,20 @@ export function setupSocketIO(
           userId: user.userId,
         });
 
-        if (declineRes.session) {
+        if (declineRes.cancelled && declineRes.session) {
           for (const p of declineRes.session.players) {
             io.to(`user:${p.userId}`).emit('matchmaking:ready_check_cancelled', {
               matchId,
               reason: 'DECLINED',
             });
           }
+        } else if (declineRes.error) {
+          socket.emit('game:action_rejected', {
+            matchId,
+            actionId: '',
+            code: 'READY_CHECK_DECLINE_REJECTED',
+            message: declineRes.error,
+          });
         }
       } catch (err) {
         socket.emit('game:action_rejected', {

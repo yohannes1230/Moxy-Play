@@ -408,8 +408,8 @@ export const ActiveMatchView: React.FC<ActiveMatchViewProps> = ({
             <div>
               <h3 className="font-bold text-xl text-white">Match Paused for Review</h3>
               <p className="text-xs text-slate-300 mt-1">
-                A server timer issue interrupted this match. If it cannot resume, it will close
-                automatically after 15 minutes.
+                A server timer issue interrupted this match. Its state and event history are
+                preserved in dispute review until resolved.
               </p>
             </div>
             <button

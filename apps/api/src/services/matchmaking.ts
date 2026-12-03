@@ -24,6 +24,9 @@ export interface ReadyCheckSession {
   declinedByUserId?: string;
 }
 
+export type ReadyCheckErrorCode =
+  'READY_CHECK_NOT_FOUND' | 'NOT_PARTICIPANT' | 'ALREADY_RESOLVED' | 'READY_CHECK_EXPIRED';
+
 export interface IMatchmakingService {
   joinQueue(params: {
     userId: string;
@@ -34,16 +37,19 @@ export interface IMatchmakingService {
 
   leaveQueue(params: { userId: string }): Promise<{ success: boolean; gameSlug?: string }>;
 
-  confirmReady(params: {
-    matchId: string;
-    userId: string;
-  }): Promise<{ session?: ReadyCheckSession; allReady: boolean; error?: string }>;
+  confirmReady(params: { matchId: string; userId: string }): Promise<{
+    session?: ReadyCheckSession;
+    allReady: boolean;
+    error?: string;
+    errorCode?: ReadyCheckErrorCode;
+  }>;
 
   declineReady(params: { matchId: string; userId: string }): Promise<{
     session?: ReadyCheckSession;
     cancelled: boolean;
     requeuedPlayers: string[];
     error?: string;
+    errorCode?: ReadyCheckErrorCode;
   }>;
 
   getQueueStatus(gameSlug: string): Promise<{
@@ -227,6 +233,7 @@ export class InMemoryMatchmakingService implements IMatchmakingService {
     cancelled: boolean;
     requeuedPlayers: string[];
     error?: string;
+    errorCode?: ReadyCheckErrorCode;
   }> {
     const session = this.activeChecks.get(params.matchId);
     if (!session) {
@@ -234,6 +241,17 @@ export class InMemoryMatchmakingService implements IMatchmakingService {
         cancelled: false,
         requeuedPlayers: [],
         error: 'SESSION_NOT_FOUND: Ready check session not found',
+        errorCode: 'READY_CHECK_NOT_FOUND',
+      };
+    }
+
+    const isParticipant = session.players.some((p) => p.userId === params.userId);
+    if (!isParticipant) {
+      return {
+        cancelled: false,
+        requeuedPlayers: [],
+        error: 'NOT_PARTICIPANT: User is not part of this ready check',
+        errorCode: 'NOT_PARTICIPANT',
       };
     }
 
@@ -243,6 +261,17 @@ export class InMemoryMatchmakingService implements IMatchmakingService {
         cancelled: false,
         requeuedPlayers: [],
         error: `INVALID_STATE: Ready check is already ${session.status}`,
+        errorCode: 'ALREADY_RESOLVED',
+      };
+    }
+
+    if (Date.now() >= session.deadlineMs) {
+      return {
+        session,
+        cancelled: false,
+        requeuedPlayers: [],
+        error: 'READY_CHECK_EXPIRED: Ready check deadline has passed',
+        errorCode: 'READY_CHECK_EXPIRED',
       };
     }
 

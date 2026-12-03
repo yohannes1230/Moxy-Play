@@ -114,6 +114,48 @@ describe('T3 Session E2E & T4 Resync Hardening Adversarial Tests', () => {
     // 3. Purge expired/revoked sessions older than 7 days
     const purged = await authSessionRepo.purgeExpiredAndRevokedSessions(0);
     expect(purged).toBeGreaterThanOrEqual(1);
+
+    // 4. Simultaneous refresh requests with same token: only 1 active successor chain survives
+    const conc = await authSessionRepo.createSession({ userId: p1Id });
+    const [c1, c2] = await Promise.all([
+      app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/refresh',
+        payload: { refreshToken: conc.refreshToken },
+      }),
+      app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/refresh',
+        payload: { refreshToken: conc.refreshToken },
+      }),
+    ]);
+    expect(c1.statusCode).toBe(200);
+    expect(c2.statusCode).toBe(200);
+    const b1 = c1.json() as { refreshToken: string };
+    const b2 = c2.json() as { refreshToken: string };
+    // Calling the revoked earlier successor first triggers family-wide reuse revocation,
+    // so either [200, 401] (active first) or [401, 401] (revoked first) proves only one chain survives.
+    const use1 = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/refresh',
+      payload: { refreshToken: b1.refreshToken },
+    });
+    const use2 = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/refresh',
+      payload: { refreshToken: b2.refreshToken },
+    });
+    expect([200, 401]).toContain(use1.statusCode);
+    expect(use2.statusCode).toBe(401);
+
+    // 5. Expired refresh token is rejected
+    const expiredSess = await authSessionRepo.createSession({ userId: p1Id, ttlSeconds: -10 });
+    const expiredRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/refresh',
+      payload: { refreshToken: expiredSess.refreshToken },
+    });
+    expect(expiredRes.statusCode).toBe(401);
   });
 
   it('T3 Real Socket: plays a match across 3 short-lived JWT expiries using in-band auth:refresh without disconnecting', async () => {

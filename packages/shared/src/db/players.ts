@@ -75,6 +75,7 @@ export interface IPlayerRepository {
   acceptTerms(id: string, policyVersion?: string): Promise<AcceptTermsResult>;
   requestDeletion(id: string, reason?: string): Promise<PlayerRecord | null>;
   cancelDeletion(id: string): Promise<PlayerRecord | null>;
+  purgeExpiredDeletionPendingUsers?(now?: Date): Promise<number>;
   getPlayerStats(id: string): Promise<PlayerStatsAggregate>;
   getPublicProfile(id: string): Promise<PublicPlayerProfileDto | null>;
   close?(): Promise<void>;
@@ -298,6 +299,44 @@ export class PostgresPlayerRepository implements IPlayerRepository {
 
     if (rows.length === 0 || !rows[0]) return null;
     return this.mapRow(rows[0]);
+  }
+
+  public async purgeExpiredDeletionPendingUsers(now = new Date()): Promise<number> {
+    const cutoffIso = now.toISOString();
+    return await this.client.begin(async (tx) => {
+      const dueUsers = await tx<{ id: string }[]>`
+        SELECT id
+        FROM users
+        WHERE status = 'DELETION_PENDING'
+          AND deletion_scheduled_at IS NOT NULL
+          AND deletion_scheduled_at <= ${cutoffIso}::timestamptz
+        FOR UPDATE;
+      `;
+
+      if (dueUsers.length === 0) {
+        return 0;
+      }
+
+      for (const u of dueUsers) {
+        await tx`DELETE FROM auth_sessions WHERE user_id = ${u.id};`;
+        await tx`DELETE FROM user_consents WHERE user_id = ${u.id};`;
+        await tx`
+          UPDATE users
+          SET
+            status = 'DELETED',
+            display_name = 'Deleted User',
+            telegram_username = NULL,
+            avatar_url = NULL,
+            telegram_user_id = -ABS(('x' || substr(md5(id::text), 1, 12))::bit(48)::bigint) - 1000000000000,
+            deletion_reason = NULL,
+            updated_at = NOW()
+          WHERE id = ${u.id}
+            AND status = 'DELETION_PENDING';
+        `;
+      }
+
+      return dueUsers.length;
+    });
   }
 
   public async getPlayerStats(id: string): Promise<PlayerStatsAggregate> {
@@ -528,6 +567,30 @@ export class InMemoryPlayerRepository implements IPlayerRepository {
     };
     this.players.set(id, updated);
     return updated;
+  }
+
+  public async purgeExpiredDeletionPendingUsers(now = new Date()): Promise<number> {
+    const cutoffMs = now.getTime();
+    let purged = 0;
+    for (const [id, player] of this.players.entries()) {
+      if (
+        player.status === 'DELETION_PENDING' &&
+        player.deletionScheduledAt &&
+        player.deletionScheduledAt.getTime() <= cutoffMs
+      ) {
+        this.players.set(id, {
+          ...player,
+          status: 'DELETED',
+          displayName: 'Deleted User',
+          telegramUsername: null,
+          avatarUrl: null,
+          deletionReason: null,
+          updatedAt: new Date(),
+        });
+        purged++;
+      }
+    }
+    return purged;
   }
 
   public async getPlayerStats(_id: string): Promise<PlayerStatsAggregate> {

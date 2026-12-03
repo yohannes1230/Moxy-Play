@@ -3,11 +3,13 @@ import { randomUUID } from 'node:crypto';
 import {
   InMemoryMatchRepository,
   PostgresMatchRepository,
+  PostgresPlayerRepository,
   KNOWN_GAMES,
   ensureCanonicalGames,
   postgres,
   requireIntegration,
 } from '@moxy-play/shared';
+import { MultiGameMatchCoordinator } from '@moxy-play/game-engine';
 import {
   BullMQWorkerTimerScheduler,
   createTimerQueue,
@@ -159,7 +161,7 @@ describe('T5 Timer Failure Policy & DISPUTED Lifecycle', () => {
     }
   }, 20_000);
 
-  it('auto-closes DISPUTED matches older than 15 minutes to ABANDONED with AUTO_CLOSED_DISPUTE and closes room', async (ctx) => {
+  it('preserves DISPUTED matches without auto-abandoning, blocks gameplay/timeouts, and scrubs expired DELETION_PENDING users while keeping match audit records', async (ctx) => {
     let sql: ReturnType<typeof postgres> | null = null;
     let dbAvailable = false;
     try {
@@ -175,67 +177,119 @@ describe('T5 Timer Failure Policy & DISPUTED Lifecycle', () => {
     }
 
     const pgMatchRepo = new PostgresMatchRepository(env.DATABASE_URL!);
+    const pgPlayerRepo = new PostgresPlayerRepository(env.DATABASE_URL!);
 
     const hostId = '55555555-0000-4000-8000-000000000021';
+    const guestId = '55555555-0000-4000-8000-000000000024';
     const roomId = '55555555-0000-4000-8000-000000000022';
     const matchId = '55555555-0000-4000-8000-000000000023';
     const gameId = KNOWN_GAMES.xo.id;
 
-    let step = 'init';
     try {
-      step = 'ensureCanonicalGames';
       await ensureCanonicalGames(env.DATABASE_URL!);
-      step = 'insertUser';
+      await sql`
+        INSERT INTO users (id, telegram_user_id, telegram_username, display_name, status, deletion_scheduled_at)
+        VALUES (
+          ${hostId},
+          5555500021,
+          't5_host_pii',
+          'T5 Host PII',
+          'DELETION_PENDING',
+          NOW() - INTERVAL '1 day'
+        )
+        ON CONFLICT (id) DO UPDATE SET
+          status = 'DELETION_PENDING',
+          display_name = 'T5 Host PII',
+          telegram_username = 't5_host_pii',
+          deletion_scheduled_at = NOW() - INTERVAL '1 day'
+      `;
       await sql`
         INSERT INTO users (id, telegram_user_id, display_name)
-        VALUES (${hostId}, 5555500021, 'T5 Host')
+        VALUES (${guestId}, 5555500024, 'T5 Guest')
         ON CONFLICT DO NOTHING
       `;
-      step = 'insertRoom';
       await sql`
         INSERT INTO rooms (id, game_id, host_user_id, status, visibility, max_players, room_code_hash, invite_token_hash, expires_at)
         VALUES (${roomId}, ${gameId}, ${hostId}, 'IN_PROGRESS', 'PUBLIC', 2, 't5-room-hash-1', 't5-invite-hash-1', NOW() + INTERVAL '1 hour')
         ON CONFLICT DO NOTHING
       `;
 
-      step = 'createMatch';
       await pgMatchRepo.createMatchWithInitialSnapshot(
         { id: matchId, roomId, gameId, rulesetVersion: 'standard-v1' },
-        { status: 'IN_PROGRESS' }
+        {
+          gameId: 'xo',
+          matchId,
+          stateVersion: 0,
+          status: 'IN_PROGRESS',
+          players: [
+            { id: hostId, seat: 0, displayName: 'T5 Host PII' },
+            { id: guestId, seat: 1, displayName: 'T5 Guest' },
+          ],
+          currentTurnSeat: 0,
+          board: Array(9).fill(null),
+          turnDeadlineAtMs: Date.now() + 60_000,
+          outcome: null,
+        }
       );
-      step = 'markMatchDisputed';
       await pgMatchRepo.markMatchDisputed(matchId, {
         reason: 'TEST_DISPUTE',
         errorCode: 'TEST',
       });
 
-      // Backdate endedAt by 20 minutes
-      step = 'backdate';
+      // Backdate endedAt by 20 minutes -> must REMAIN DISPUTED (no unapproved auto-abandonment)
       await sql`
         UPDATE matches
         SET ended_at = NOW() - INTERVAL '20 minutes'
         WHERE id = ${matchId}
       `;
 
-      step = 'autoCloseStaleDisputedMatches';
-      const closed = await pgMatchRepo.autoCloseStaleDisputedMatches?.(15 * 60 * 1000);
-      expect(closed).toBeGreaterThanOrEqual(1);
+      const recRes = await reconcileMissingDeadlines({
+        matchRepo: pgMatchRepo,
+        timerScheduler: scheduler,
+      });
+      expect(recRes.disputed).toBe(0);
 
-      step = 'getMatch';
-      const updatedMatch = await pgMatchRepo.getMatch(matchId);
-      expect(updatedMatch?.status).toBe('ABANDONED');
-      expect((updatedMatch?.result as { reason?: string })?.reason).toBe('AUTO_CLOSED_DISPUTE');
+      const persisted = await pgMatchRepo.getMatch(matchId);
+      expect(persisted?.status).toBe('DISPUTED');
 
-      step = 'selectRoom';
-      const [updatedRoom] = await sql`SELECT status FROM rooms WHERE id = ${roomId}`;
-      expect(updatedRoom?.status).toBe('COMPLETED');
-    } catch (err) {
-      console.error(`Failed at step=${step}:`, err);
-      throw err;
+      // Ordinary gameplay and timeout transitions are rejected on DISPUTED matches
+      const coord = new MultiGameMatchCoordinator(pgMatchRepo, scheduler);
+      const actRes = await coord.handleAction({
+        matchId,
+        actorUserId: hostId,
+        actionId: 'disputed-act-1',
+        expectedVersion: 0,
+        action: { type: 'MOVE', cell: 0 },
+      });
+      expect(actRes.success).toBe(false);
+
+      const timeoutRes = await coord.applyTimeout({
+        matchId,
+        deadlineId: 'deadline-0',
+        turnVersion: 0,
+      });
+      expect(timeoutRes.success).toBe(false);
+
+      // 30-day DELETION_PENDING scrub anonymizes PII while preserving match audit record
+      const scrubbed = await pgPlayerRepo.purgeExpiredDeletionPendingUsers();
+      expect(scrubbed).toBeGreaterThanOrEqual(1);
+
+      const [scrubbedUser] = await sql`
+        SELECT status, display_name, telegram_username FROM users WHERE id = ${hostId}
+      `;
+      expect(scrubbedUser?.status).toBe('DELETED');
+      expect(scrubbedUser?.display_name).toBe('Deleted User');
+      expect(scrubbedUser?.telegram_username).toBeNull();
+
+      const auditMatch = await pgMatchRepo.getMatch(matchId);
+      expect(auditMatch?.status).toBe('DISPUTED');
     } finally {
+      await sql`DELETE FROM match_snapshots WHERE match_id = ${matchId}`.catch(() => {});
       await sql`DELETE FROM matches WHERE id = ${matchId}`.catch(() => {});
       await sql`DELETE FROM rooms WHERE id = ${roomId}`.catch(() => {});
+      await sql`DELETE FROM users WHERE id IN (${hostId}, ${guestId})`.catch(() => {});
       await pgMatchRepo.close().catch(() => {});
+      await pgPlayerRepo.close().catch(() => {});
       await sql.end();
     }
   });

@@ -4,6 +4,7 @@ import {
   PostgresMatchRepository,
   InMemoryMatchRepository,
   PostgresAuthSessionRepository,
+  PostgresPlayerRepository,
   MATCH_EVENTS_CHANNEL,
   postgres,
 } from '@moxy-play/shared';
@@ -91,12 +92,18 @@ async function main() {
   const authSessionRepo = sessionPurgeSql
     ? new PostgresAuthSessionRepository(sessionPurgeSql)
     : null;
+  const playerPurgeRepo = sessionPurgeSql ? new PostgresPlayerRepository(sessionPurgeSql) : null;
   const sessionPurgeTimer = authSessionRepo
     ? setInterval(
         () => {
           void authSessionRepo.purgeExpiredAndRevokedSessions(7).catch((err) => {
             console.error('[SessionPurge] Failed to purge expired auth sessions:', err);
           });
+          if (playerPurgeRepo) {
+            void playerPurgeRepo.purgeExpiredDeletionPendingUsers().catch((err) => {
+              console.error('[DeletionPurge] Failed to scrub expired DELETION_PENDING users:', err);
+            });
+          }
         },
         60 * 60 * 1000
       )

@@ -176,28 +176,35 @@ describe('Redis 7 Infrastructure & Services Integration Tests', () => {
     });
 
     it('resolves expired ready-check sessions by requeueing confirmed players', async () => {
-      const p1 = { userId: 'user-exp-1', displayName: 'Player 1', gameSlug: 'xo' };
-      const p2 = { userId: 'user-exp-2', displayName: 'Player 2', gameSlug: 'xo' };
+      let now = 1_700_000_000_000;
+      const timedMatchmaking = new RedisMatchmakingService(redisClient, { nowMs: () => now });
+      try {
+        const p1 = { userId: 'user-exp-1', displayName: 'Player 1', gameSlug: 'xo' };
+        const p2 = { userId: 'user-exp-2', displayName: 'Player 2', gameSlug: 'xo' };
 
-      await matchmaking.joinQueue(p1);
-      const { match } = await matchmaking.joinQueue(p2);
-      const matchId = match!.matchId;
+        await timedMatchmaking.joinQueue(p1);
+        const { match } = await timedMatchmaking.joinQueue(p2);
+        const matchId = match!.matchId;
 
-      // Player 1 confirmed, Player 2 timed out without confirming
-      await matchmaking.confirmReady({ matchId, userId: 'user-exp-1' });
+        // Player 1 confirmed, Player 2 timed out without confirming
+        await timedMatchmaking.confirmReady({ matchId, userId: 'user-exp-1' });
 
-      // Directly resolve expiration (same logic executed on 5000ms deadline)
-      const expiredSession = await matchmaking.resolveExpiredCheck(matchId);
-      expect(expiredSession?.status).toBe('CANCELLED');
-      expect(expiredSession?.cancelReason).toBe('TIMEOUT');
+        // Advance past the 5000ms deadline and resolve expiration
+        now += 5001;
+        const expiredSession = await timedMatchmaking.resolveExpiredCheck(matchId);
+        expect(expiredSession?.status).toBe('CANCELLED');
+        expect(expiredSession?.cancelReason).toBe('TIMEOUT');
 
-      // Player 1 was confirmed, so requeued
-      const status = await matchmaking.getQueueStatus('xo');
-      expect(status.playersInQueue).toBe(1);
+        // Player 1 was confirmed, so requeued
+        const status = await timedMatchmaking.getQueueStatus('xo');
+        expect(status.playersInQueue).toBe(1);
 
-      // Player 2 did not confirm, so released
-      const p2Status = await redisClient.get('mm:player:user-exp-2');
-      expect(p2Status).toBeNull();
+        // Player 2 did not confirm, so released
+        const p2Status = await redisClient.get('mm:player:user-exp-2');
+        expect(p2Status).toBeNull();
+      } finally {
+        await timedMatchmaking.close();
+      }
     });
   });
 

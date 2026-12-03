@@ -354,9 +354,6 @@ export class PeriodicDeadlineReconciler {
           budgetMs: this.budgetMs,
           onMatchDisputed: this.onMatchDisputed,
         });
-        await this.matchRepo.autoCloseStaleDisputedMatches?.(15 * 60 * 1000).catch((err) => {
-          console.error('[TimerWorker:DisputeAutoCloseError]', err);
-        });
         console.log(
           `[TimerWorker:Reconciliation] scanned=${result.scanned} alreadyScheduled=${result.alreadyScheduled} scheduled=${result.scheduled} completedSkipped=${result.completedSkipped} failedActivationCleaned=${result.failedActivationCleaned} disputed=${result.disputed} rejected=${result.rejected} budgetExceeded=${result.budgetExceeded}`
         );

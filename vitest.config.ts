@@ -8,6 +8,7 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'node',
+    fileParallelism: false,
     testTimeout: 120000,
     teardownTimeout: 120000,
     include: ['**/*.test.ts', '**/*.test.tsx'],
