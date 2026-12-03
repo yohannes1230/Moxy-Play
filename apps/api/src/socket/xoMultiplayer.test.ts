@@ -3,8 +3,13 @@ import { createServer } from 'node:http';
 import { io as Client, type Socket as ClientSocket } from 'socket.io-client';
 import jwt from 'jsonwebtoken';
 import { setupSocketIO } from './index.js';
-import { xoCoordinator } from './xoCoordinator.js';
-import { InMemoryPlayerRepository, ACTIVE_TERMS_POLICY_VERSION } from '@moxy-play/shared';
+import { MultiGameMatchCoordinator } from './multiGameCoordinator.js';
+import {
+  InMemoryPlayerRepository,
+  InMemoryMatchRepository,
+  ACTIVE_TERMS_POLICY_VERSION,
+  KNOWN_GAMES,
+} from '@moxy-play/shared';
 
 describe('XO Socket.IO Real-Time Multiplayer Gameplay', () => {
   let server: ReturnType<typeof createServer>;
@@ -13,6 +18,8 @@ describe('XO Socket.IO Real-Time Multiplayer Gameplay', () => {
   let socket2: ClientSocket;
   const jwtSecret = 'a_very_secure_and_long_jwt_secret_key_minimum_32_chars';
   const playerRepo = new InMemoryPlayerRepository();
+  const matchRepo = new InMemoryMatchRepository();
+  const coordinator = new MultiGameMatchCoordinator(matchRepo);
 
   const user1 = { id: '', displayName: 'Player One' };
   const user2 = { id: '', displayName: 'Player Two' };
@@ -28,7 +35,11 @@ describe('XO Socket.IO Real-Time Multiplayer Gameplay', () => {
     user2.id = b2.player.id;
 
     server = createServer();
-    setupSocketIO(server, 'http://localhost:5173', { playerRepo });
+    setupSocketIO(server, 'http://localhost:5173', {
+      playerRepo,
+      matchRepo,
+      multiGameCoordinator: coordinator,
+    });
 
     await new Promise<void>((resolve) => {
       server.listen(0, '127.0.0.1', () => {
@@ -74,22 +85,22 @@ describe('XO Socket.IO Real-Time Multiplayer Gameplay', () => {
     socket1.disconnect();
     socket2.disconnect();
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    xoCoordinator.clear();
+    coordinator.clear();
   });
 
   it('coordinates a live XO match: action acceptance, turn advancement, and win detection', async () => {
     const matchId = '33333333-3333-4333-8333-333333333333';
 
     // Start match: Player 1 has 'X' (seat 0), Player 2 has 'O' (seat 1)
-    await xoCoordinator.startMatch({
+    await coordinator.startMatch({
       matchId,
       roomId: 'room-xo-multi-1',
-      gameId: '10000000-0000-0000-0000-000000000001',
+      gameSlug: 'xo',
+      gameId: KNOWN_GAMES.xo.id,
       players: [
         { id: user1.id, displayName: user1.displayName, seat: 0 },
         { id: user2.id, displayName: user2.displayName, seat: 1 },
       ],
-      startingPlayerSeat: 0,
     });
 
     // 1. Player 1 makes first legal move: PLACE_MARK on cell 4 (center)
@@ -187,24 +198,24 @@ describe('XO Socket.IO Real-Time Multiplayer Gameplay', () => {
     const finalAccept = await completedPromise;
     expect(finalAccept.newVersion).toBe(5);
 
-    const finalMatch = xoCoordinator.getMatch(matchId);
-    expect(finalMatch?.status).toBe('COMPLETED');
-    expect(finalMatch?.winnerPlayerId).toBe(user1.id);
-    expect(finalMatch?.winningLine).toEqual([3, 4, 5]);
-    expect(finalMatch?.outcome?.reason).toBe('WIN');
+    const finalMatch = coordinator.getMatch(matchId);
+    expect(finalMatch?.state.status).toBe('COMPLETED');
+    expect(finalMatch?.state.winnerPlayerId).toBe(user1.id);
+    expect(finalMatch?.state.winningLine).toEqual([3, 4, 5]);
+    expect(finalMatch?.state.outcome?.reason).toBe('WIN');
   });
 
   it('handles player resignation over Socket.IO', async () => {
     const resignMatchId = '44444444-4444-4444-8444-444444444444';
-    await xoCoordinator.startMatch({
+    await coordinator.startMatch({
       matchId: resignMatchId,
       roomId: 'room-xo-multi-2',
-      gameId: '10000000-0000-0000-0000-000000000001',
+      gameSlug: 'xo',
+      gameId: KNOWN_GAMES.xo.id,
       players: [
         { id: user1.id, displayName: user1.displayName, seat: 0 },
         { id: user2.id, displayName: user2.displayName, seat: 1 },
       ],
-      startingPlayerSeat: 0,
     });
 
     // Player 2 resigns
@@ -217,9 +228,9 @@ describe('XO Socket.IO Real-Time Multiplayer Gameplay', () => {
 
     await new Promise((r) => socket2.once('game:action_accepted', r));
 
-    const finalMatch = xoCoordinator.getMatch(resignMatchId);
-    expect(finalMatch?.status).toBe('COMPLETED');
-    expect(finalMatch?.winnerPlayerId).toBe(user1.id);
-    expect(finalMatch?.outcome?.reason).toBe('RESIGN');
+    const finalMatch = coordinator.getMatch(resignMatchId);
+    expect(finalMatch?.state.status).toBe('COMPLETED');
+    expect(finalMatch?.state.winnerPlayerId).toBe(user1.id);
+    expect(finalMatch?.state.outcome?.reason).toBe('RESIGN');
   });
 });

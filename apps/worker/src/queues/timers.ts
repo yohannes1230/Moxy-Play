@@ -168,10 +168,49 @@ export class BullMQWorkerTimerScheduler implements IMatchTimerScheduler {
     if (!job) return null;
     const state = await job.getState();
     if (state !== 'failed') return null;
+    const reason = job.failedReason || 'UNKNOWN_FAILURE';
     return {
-      reason: job.failedReason || 'UNKNOWN_FAILURE',
+      reason,
       attemptsMade: job.attemptsMade,
+      isUnrecoverable: reason.startsWith('PERMANENT:'),
     };
+  }
+
+  public async requeueFailedTimer(
+    matchId: string,
+    deadlineId: string,
+    turnVersion: number,
+    options: { delayMs?: number; maxGenerations?: number } = {}
+  ): Promise<{ requeued: boolean; generation: number }> {
+    const maxGenerations = options.maxGenerations ?? 5;
+    const jobId = buildTimerJobId(matchId, deadlineId, turnVersion);
+    const job = await this.queue.getJob(jobId);
+    if (!job) {
+      return { requeued: false, generation: 0 };
+    }
+
+    const client = await this.queue.client;
+    const genKey = `timer_requeue_gen:${jobId}`;
+    const generation = await client.incr(genKey);
+    await client.expire(genKey, 3600).catch(() => {});
+
+    if (generation > maxGenerations) {
+      return { requeued: false, generation };
+    }
+
+    const payload = job.data;
+    await job.remove().catch(() => {});
+    const baseDelayMs = Math.max(0, Number(process.env.TIMER_REQUEUE_BASE_DELAY_MS ?? 5000));
+    const delay = options.delayMs ?? Math.min(30_000, baseDelayMs * generation);
+    await this.queue.add('match-timeout', payload, {
+      delay,
+      jobId,
+      attempts: this.attempts,
+      backoff: { type: 'exponential', delay: this.backoffDelayMs },
+      removeOnComplete: true,
+      removeOnFail: false,
+    });
+    return { requeued: true, generation };
   }
 }
 
@@ -194,7 +233,7 @@ export function createTimerWorker(
       // 1. Strict validation of timer job data (permanent failure -> UnrecoverableError)
       const parseResult = timerJobDataSchema.safeParse(job.data);
       if (!parseResult.success) {
-        const errorMsg = `Invalid timer job data in job ${job.id}: ${JSON.stringify(parseResult.error.issues)}`;
+        const errorMsg = `PERMANENT:INVALID_JOB_DATA: Invalid timer job data in job ${job.id}: ${JSON.stringify(parseResult.error.issues)}`;
         console.error(`[Worker:ValidationError] ${errorMsg}`);
         throw new UnrecoverableError(errorMsg);
       }
@@ -212,7 +251,7 @@ export function createTimerWorker(
           console.error(
             `[Worker:Unrecoverable] Permanent failure (${err.errorCode}) for match=${validData.matchId}: ${err.message}`
           );
-          throw new UnrecoverableError(`${err.errorCode}: ${err.message}`);
+          throw new UnrecoverableError(`PERMANENT:${err.errorCode}: ${err.message}`);
         }
         throw err;
       }
@@ -311,6 +350,9 @@ export class PeriodicDeadlineReconciler {
           batchSize: this.batchSize,
           budgetMs: this.budgetMs,
           onMatchDisputed: this.onMatchDisputed,
+        });
+        await this.matchRepo.autoCloseStaleDisputedMatches?.(15 * 60 * 1000).catch((err) => {
+          console.error('[TimerWorker:DisputeAutoCloseError]', err);
         });
         console.log(
           `[TimerWorker:Reconciliation] scanned=${result.scanned} alreadyScheduled=${result.alreadyScheduled} scheduled=${result.scheduled} completedSkipped=${result.completedSkipped} failedActivationCleaned=${result.failedActivationCleaned} disputed=${result.disputed} rejected=${result.rejected} budgetExceeded=${result.budgetExceeded}`

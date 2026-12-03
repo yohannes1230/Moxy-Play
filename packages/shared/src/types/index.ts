@@ -93,6 +93,7 @@ export type TimerJobStatus = 'active_or_pending' | 'failed' | 'missing';
 export interface FailedTimerJobInfo {
   readonly reason: string;
   readonly attemptsMade?: number;
+  readonly isUnrecoverable?: boolean;
 }
 
 export interface IMatchTimerScheduler {
@@ -109,6 +110,12 @@ export interface IMatchTimerScheduler {
     deadlineId: string,
     turnVersion: number
   ): Promise<FailedTimerJobInfo | null>;
+  requeueFailedTimer?(
+    matchId: string,
+    deadlineId: string,
+    turnVersion: number,
+    options?: { delayMs?: number; maxGenerations?: number }
+  ): Promise<{ requeued: boolean; generation: number }>;
 }
 
 export const MATCH_EVENTS_CHANNEL = 'moxy:match:events' as const;

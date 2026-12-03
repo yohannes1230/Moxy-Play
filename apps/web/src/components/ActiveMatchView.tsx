@@ -30,7 +30,7 @@ export const ActiveMatchView: React.FC<ActiveMatchViewProps> = ({
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const [publicState, setPublicState] = useState<any>(null);
   const [stateVersion, setStateVersion] = useState<number>(0);
-  const [status, setStatus] = useState<'IN_PROGRESS' | 'COMPLETED'>('IN_PROGRESS');
+  const [status, setStatus] = useState<'IN_PROGRESS' | 'COMPLETED' | 'DISPUTED'>('IN_PROGRESS');
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const [outcome, setOutcome] = useState<any>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -84,6 +84,8 @@ export const ActiveMatchView: React.FC<ActiveMatchViewProps> = ({
           if (data.publicState.outcome) {
             setOutcome(data.publicState.outcome);
           }
+        } else if (data.publicState?.status === 'DISPUTED') {
+          setStatus('DISPUTED');
         }
       }
     };
@@ -107,6 +109,9 @@ export const ActiveMatchView: React.FC<ActiveMatchViewProps> = ({
 
     const handleActionRejected = (data: { matchId: string; code: string; message: string }) => {
       if (data.matchId === matchId || !data.matchId) {
+        if (data.code === 'MATCH_DISPUTED') {
+          setStatus('DISPUTED');
+        }
         setErrorMessage(data.message || data.code);
         // Auto-clear error after 4s
         setTimeout(() => setErrorMessage(null), 4000);
@@ -121,6 +126,8 @@ export const ActiveMatchView: React.FC<ActiveMatchViewProps> = ({
         if (data.fullState.status === 'COMPLETED') {
           setStatus('COMPLETED');
           setOutcome(data.fullState.outcome);
+        } else if (data.fullState.status === 'DISPUTED') {
+          setStatus('DISPUTED');
         }
       }
     };
@@ -389,6 +396,30 @@ export const ActiveMatchView: React.FC<ActiveMatchViewProps> = ({
           />
         )}
       </div>
+
+      {/* Match Disputed / Paused Modal */}
+      {status === 'DISPUTED' && (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-md z-50 flex items-center justify-center p-4 animate-in fade-in">
+          <div className="bg-slate-900 border border-amber-500/40 rounded-3xl p-6 w-full max-w-sm text-center space-y-4 shadow-2xl">
+            <div className="w-16 h-16 rounded-3xl bg-amber-500/20 text-amber-400 mx-auto flex items-center justify-center border border-amber-500/30">
+              <AlertCircle className="w-8 h-8" />
+            </div>
+            <div>
+              <h3 className="font-bold text-xl text-white">Match Paused for Review</h3>
+              <p className="text-xs text-slate-300 mt-1">
+                A server timer issue interrupted this match. If it cannot resume, it will close
+                automatically after 15 minutes.
+              </p>
+            </div>
+            <button
+              onClick={onExitMatch}
+              className="w-full py-3 px-4 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs shadow-lg transition active:scale-95"
+            >
+              Return to Lobby
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Match Completed Modal */}
       {status === 'COMPLETED' && (

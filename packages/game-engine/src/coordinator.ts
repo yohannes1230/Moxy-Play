@@ -1,6 +1,6 @@
 import { randomInt } from 'node:crypto';
 import { getGameEngine } from './index.js';
-import type { GameDefinition, ActionEnvelope } from './types.js';
+import { buildDeadlineId, type GameDefinition, type ActionEnvelope } from './types.js';
 import {
   type PlayerRef,
   type IMatchRepository,
@@ -40,17 +40,64 @@ export class MultiGameMatchCoordinator {
   private readonly timerScheduler?: IMatchTimerScheduler;
   private readonly restoreFailureCodes = new Map<string, string>();
   private readonly pendingActivationCleanups = new Map<string, string>();
+  private readonly evictionTimers = new Map<string, NodeJS.Timeout>();
   private readonly maxTerminalCachedMatches = 200;
+  private readonly maxTrackedFailures = 500;
 
   constructor(matchRepo?: IMatchRepository, timerScheduler?: IMatchTimerScheduler) {
     this.matchRepo = matchRepo || new InMemoryMatchRepository();
     this.timerScheduler = timerScheduler;
   }
 
+  private setBoundedFailure(map: Map<string, string>, key: string, value: string): void {
+    if (map.has(key)) {
+      map.delete(key);
+    }
+    map.set(key, value);
+    while (map.size > this.maxTrackedFailures) {
+      const oldestKey = map.keys().next().value;
+      if (oldestKey === undefined) break;
+      map.delete(oldestKey);
+    }
+  }
+
+  private cancelPendingEviction(matchId: string): void {
+    const existing = this.evictionTimers.get(matchId);
+    if (existing) {
+      clearTimeout(existing);
+      this.evictionTimers.delete(matchId);
+    }
+  }
+
+  public finalizeMatch(matchId: string, graceMs = 5 * 60 * 1000): void {
+    this.cancelPendingEviction(matchId);
+    const timer = setTimeout(() => {
+      this.evictionTimers.delete(matchId);
+      this.matches.delete(matchId);
+    }, graceMs);
+    timer.unref?.();
+    this.evictionTimers.set(matchId, timer);
+  }
+
+  public cacheStats(): {
+    activeMatches: number;
+    pendingEvictions: number;
+    restoreFailureCodes: number;
+    pendingActivationCleanups: number;
+  } {
+    return {
+      activeMatches: this.matches.size,
+      pendingEvictions: this.evictionTimers.size,
+      restoreFailureCodes: this.restoreFailureCodes.size,
+      pendingActivationCleanups: this.pendingActivationCleanups.size,
+    };
+  }
+
   private evictTerminalMatchesIfNeeded(): void {
     if (this.matches.size <= this.maxTerminalCachedMatches) return;
     for (const [id, entry] of this.matches.entries()) {
       if (entry.state?.status && entry.state.status !== 'IN_PROGRESS') {
+        this.cancelPendingEviction(id);
         this.matches.delete(id);
         if (this.matches.size <= this.maxTerminalCachedMatches) {
           break;
@@ -290,6 +337,7 @@ export class MultiGameMatchCoordinator {
       state,
       deadlineScheduled: false,
     };
+    this.cancelPendingEviction(matchId);
     this.matches.set(matchId, entry);
 
     try {
@@ -300,7 +348,7 @@ export class MultiGameMatchCoordinator {
       try {
         await this.matchRepo.markActivationFailed?.(matchId, errMsg);
       } catch (cleanupErr) {
-        this.pendingActivationCleanups.set(matchId, errMsg);
+        this.setBoundedFailure(this.pendingActivationCleanups, matchId, errMsg);
         console.error(
           `[MatchCoordinator:ActivationCleanupDeferred] Failed to mark match ${matchId} as FAILED_ACTIVATION (will retry):`,
           cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr)
@@ -368,7 +416,7 @@ export class MultiGameMatchCoordinator {
 
     const matchRecord = await this.matchRepo.getMatch(matchId);
     if (!matchRecord) {
-      this.restoreFailureCodes.set(matchId, 'MATCH_NOT_FOUND');
+      this.setBoundedFailure(this.restoreFailureCodes, matchId, 'MATCH_NOT_FOUND');
       return null;
     }
 
@@ -376,7 +424,7 @@ export class MultiGameMatchCoordinator {
     if (!resolvedSlug) {
       const gameEntry = Object.values(KNOWN_GAMES).find((g) => g.id === matchRecord.gameId);
       if (!gameEntry) {
-        this.restoreFailureCodes.set(matchId, 'UNSUPPORTED_GAME');
+        this.setBoundedFailure(this.restoreFailureCodes, matchId, 'UNSUPPORTED_GAME');
         console.error(
           `[MatchCoordinator] Recovery rejected: unsupported canonical gameId '${matchRecord.gameId}' for match '${matchId}'`
         );
@@ -387,7 +435,7 @@ export class MultiGameMatchCoordinator {
 
     const canonicalGame = resolveCanonicalGame(resolvedSlug);
     if (!canonicalGame || canonicalGame.id !== matchRecord.gameId) {
-      this.restoreFailureCodes.set(matchId, 'GAME_IDENTITY_MISMATCH');
+      this.setBoundedFailure(this.restoreFailureCodes, matchId, 'GAME_IDENTITY_MISMATCH');
       console.error(
         `[MatchCoordinator] Recovery rejected: gameSlug '${resolvedSlug}' does not match canonical gameId '${matchRecord.gameId}' for match '${matchId}'`
       );
@@ -505,6 +553,12 @@ export class MultiGameMatchCoordinator {
     };
 
     this.matches.set(matchId, entry);
+    if (entry.state?.status && entry.state.status !== 'IN_PROGRESS') {
+      this.finalizeMatch(matchId);
+      this.evictTerminalMatchesIfNeeded();
+    } else {
+      this.cancelPendingEviction(matchId);
+    }
     return entry;
   }
 
@@ -657,6 +711,10 @@ export class MultiGameMatchCoordinator {
 
     entry.state = nextState;
     const timerSync = await this.syncDeadlineTimer(entry, { throwOnScheduleFailure: false });
+    if (nextState.status !== 'IN_PROGRESS') {
+      this.finalizeMatch(matchId);
+      this.evictTerminalMatchesIfNeeded();
+    }
 
     const publicState = this.getPublicState(matchId, actorUserId);
 
@@ -844,6 +902,7 @@ export class MultiGameMatchCoordinator {
     entry.state = nextState;
     const timerSync = await this.syncDeadlineTimer(entry, { throwOnScheduleFailure: false });
     if (nextState.status !== 'IN_PROGRESS') {
+      this.finalizeMatch(matchId);
       this.evictTerminalMatchesIfNeeded();
     }
 
@@ -856,7 +915,13 @@ export class MultiGameMatchCoordinator {
   }
 
   public clear(): void {
+    for (const timer of this.evictionTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.evictionTimers.clear();
     this.matches.clear();
+    this.restoreFailureCodes.clear();
+    this.pendingActivationCleanups.clear();
   }
 }
 
@@ -865,19 +930,7 @@ export function getExpectedDeadlineIdForMatch(
   matchId: string,
   stateVersion: number
 ): string | null {
-  if (gameId === KNOWN_GAMES.xo.id) {
-    return `deadline-${stateVersion}`;
-  }
-  if (
-    gameId === KNOWN_GAMES.ludo.id ||
-    gameId === KNOWN_GAMES.chess.id ||
-    gameId === KNOWN_GAMES['connect-four'].id ||
-    gameId === KNOWN_GAMES.rps.id ||
-    gameId === KNOWN_GAMES.trivia.id
-  ) {
-    return `deadline_${matchId}_${stateVersion}`;
-  }
-  return null;
+  return buildDeadlineId(gameId, matchId, stateVersion);
 }
 
 export interface DeadlineReconciliationResult {
@@ -989,11 +1042,33 @@ export async function reconcileMissingDeadlines(params: {
               expectedDeadlineId,
               record.stateVersion
             );
+            const isPermanent = Boolean(
+              failedInfo?.isUnrecoverable || failedInfo?.reason?.startsWith('PERMANENT:')
+            );
+
+            if (!isPermanent && typeof params.timerScheduler.requeueFailedTimer === 'function') {
+              const reqRes = await params.timerScheduler.requeueFailedTimer(
+                record.id,
+                expectedDeadlineId,
+                record.stateVersion,
+                { maxGenerations: 5 }
+              );
+              if (reqRes.requeued) {
+                console.warn(
+                  `[DeadlineReconciler:TransientRetry] Requeued failed timer job (${expectedDeadlineId}@v${record.stateVersion}, gen=${reqRes.generation}/5): ${failedInfo?.reason || 'TRANSIENT_FAILURE'}`
+                );
+                summary.scheduled++;
+                continue;
+              }
+            }
+
             console.error(
               `[DeadlineReconciler:FailedJobDetected] Match ${record.id} has permanently failed timer job (${expectedDeadlineId}@v${record.stateVersion}): ${failedInfo?.reason || 'UNKNOWN_FAILURE'}`
             );
             await params.matchRepo.markMatchDisputed?.(record.id, {
-              reason: 'TIMEOUT_JOB_PERMANENTLY_FAILED',
+              reason: isPermanent
+                ? 'TIMEOUT_JOB_PERMANENTLY_FAILED'
+                : 'TIMEOUT_JOB_TRANSIENT_EXHAUSTED',
               errorCode: 'TIMER_JOB_FAILED',
               deadlineId: expectedDeadlineId,
               turnVersion: record.stateVersion,

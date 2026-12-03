@@ -26,9 +26,7 @@ import {
 } from '@moxy-play/validation';
 import { type IMatchmakingService } from '../services/matchmaking.js';
 import { type IPresenceService, InMemoryPresenceService } from '../services/presence.js';
-import { xoCoordinator } from './xoCoordinator.js';
 import { MultiGameMatchCoordinator } from './multiGameCoordinator.js';
-import { type XOAction, xoEngine } from '@moxy-play/game-engine';
 
 export interface AuthenticatedSocketData {
   user?: {
@@ -961,10 +959,9 @@ export function setupSocketIO(
 
         const { matchId } = parseResult.data;
 
-        let multiMatch = multiGameCoordinator.getMatch(matchId);
-        const xoMatch = !multiMatch ? xoCoordinator.getMatch(matchId) : undefined;
+        const multiMatch = multiGameCoordinator.getMatch(matchId);
 
-        if (!multiMatch && !xoMatch) {
+        if (!multiMatch) {
           const cachedMissAt = unknownMatchCache.get(matchId);
           if (cachedMissAt && nowMs - cachedMissAt < 30_000) {
             socket.emit('game:action_rejected', {
@@ -1012,27 +1009,6 @@ export function setupSocketIO(
           socket.emit('match:resync_state', {
             matchId,
             stateVersion: multiMatch.state.stateVersion,
-            fullState: publicState,
-          });
-          return;
-        }
-
-        if (xoMatch) {
-          const isParticipant = xoMatch.players.some((p) => p.playerId === user.userId);
-          if (!isParticipant) {
-            socket.emit('game:action_rejected', {
-              matchId,
-              actionId: '',
-              code: 'UNAUTHORIZED_PARTICIPANT',
-              message: 'You are not an authorized participant in this match.',
-            });
-            return;
-          }
-
-          const publicState = xoEngine.getPublicState(xoMatch, user.userId);
-          socket.emit('match:resync_state', {
-            matchId,
-            stateVersion: xoMatch.stateVersion,
             fullState: publicState,
           });
           return;
@@ -1100,49 +1076,6 @@ export function setupSocketIO(
               actionResult.state,
               actionResult.outcome
             );
-            return;
-          }
-
-          socket.emit('game:action_rejected', {
-            matchId: parseResult.data.matchId,
-            actionId: parseResult.data.actionId,
-            code: actionResult.errorCode || 'INVALID_ACTION',
-            message: actionResult.errorMessage || 'Invalid action',
-          });
-          return;
-        }
-
-        // Dedicated XO Coordinator Fallback
-        const activeMatch = xoCoordinator.getMatch(parseResult.data.matchId);
-        if (activeMatch) {
-          const actionResult = await xoCoordinator.handleAction({
-            matchId: parseResult.data.matchId,
-            actorUserId: user.userId,
-            actionId: parseResult.data.actionId,
-            expectedVersion: parseResult.data.expectedVersion,
-            action: parseResult.data.action as unknown as XOAction,
-          });
-
-          if (actionResult.success && actionResult.state) {
-            socket.emit('game:action_accepted', {
-              matchId: parseResult.data.matchId,
-              actionId: parseResult.data.actionId,
-              newVersion: actionResult.state.stateVersion,
-            });
-
-            io.to(`room:${parseResult.data.matchId}`).emit('game:state_updated', {
-              matchId: parseResult.data.matchId,
-              stateVersion: actionResult.state.stateVersion,
-              publicState: actionResult.publicState,
-            });
-
-            if (actionResult.state.status === 'COMPLETED') {
-              io.to(`room:${parseResult.data.matchId}`).emit('game:completed', {
-                matchId: parseResult.data.matchId,
-                result: actionResult.state.outcome,
-                finalState: actionResult.publicState,
-              });
-            }
             return;
           }
 
