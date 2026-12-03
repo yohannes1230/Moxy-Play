@@ -17,6 +17,7 @@ export interface ClientToServerEvents {
   'room:leave': (payload: { roomId: string }) => void;
 
   'match:resync': (payload: { matchId: string; lastKnownVersion?: number }) => void;
+  'auth:refresh': (payload: { token: string }) => void;
 }
 
 export interface ServerToClientEvents {
@@ -56,6 +57,9 @@ export interface ServerToClientEvents {
   }) => void;
 
   'game:completed': (payload: { matchId: string; result: unknown; finalState: unknown }) => void;
+
+  'session:expiring': (payload: { expiresAtMs: number; remainingSeconds: number }) => void;
+  'auth:refreshed': (payload: { expiresAtMs: number }) => void;
 
   'matchmaking:match_found': (payload: { matchId: string; deadlineMs: number }) => void;
 

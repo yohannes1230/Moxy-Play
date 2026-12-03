@@ -167,6 +167,7 @@ export const ActiveMatchView: React.FC<ActiveMatchViewProps> = ({
 
   const isWinner = outcome?.winnerPlayerId === myUserId;
   const isDraw = outcome?.isDraw || false;
+  const viewStatus: 'IN_PROGRESS' | 'COMPLETED' = status === 'DISPUTED' ? 'COMPLETED' : status;
 
   return (
     <div className="w-full flex flex-col space-y-4">
@@ -217,7 +218,7 @@ export const ActiveMatchView: React.FC<ActiveMatchViewProps> = ({
             playerXName={publicState?.players?.[0] === myUserId ? myDisplayName : 'Opponent'}
             playerOName={publicState?.players?.[1] === myUserId ? myDisplayName : 'Opponent'}
             winningLine={publicState?.winningLine || null}
-            status={status}
+            status={viewStatus}
             winnerUserId={outcome?.winnerPlayerId || publicState?.winnerUserId || null}
             isDraw={isDraw}
             onMakeMove={(cellIndex) => dispatchAction({ type: 'MOVE', cell: cellIndex })}
@@ -239,7 +240,7 @@ export const ActiveMatchView: React.FC<ActiveMatchViewProps> = ({
               ]
             }
             winningLine={publicState?.winningLine || null}
-            status={status}
+            status={viewStatus}
             winnerPlayerId={outcome?.winnerPlayerId || publicState?.winnerPlayerId || null}
             isDraw={isDraw}
             onDropDisc={(column) => dispatchAction({ type: 'DROP_DISC', column })}
@@ -274,7 +275,7 @@ export const ActiveMatchView: React.FC<ActiveMatchViewProps> = ({
               ]
             }
             roundHistory={publicState?.roundHistory || []}
-            status={status}
+            status={viewStatus}
             winnerPlayerId={outcome?.winnerPlayerId || publicState?.winnerPlayerId || null}
             onCommitChoice={(commitmentHash) =>
               dispatchAction({ type: 'COMMIT_CHOICE', commitmentHash })
@@ -320,7 +321,7 @@ export const ActiveMatchView: React.FC<ActiveMatchViewProps> = ({
                 },
               ]
             }
-            status={status}
+            status={viewStatus}
             winnerPlayerId={outcome?.winnerPlayerId || publicState?.winnerPlayerId || null}
             onSubmitAnswer={(optionIndex) => dispatchAction({ type: 'SUBMIT_ANSWER', optionIndex })}
             onProceedRound={() => dispatchAction({ type: 'PROCEED_ROUND' })}
@@ -343,7 +344,7 @@ export const ActiveMatchView: React.FC<ActiveMatchViewProps> = ({
             isCheck={publicState?.isCheck || false}
             isCheckmate={publicState?.isCheckmate || false}
             isDraw={isDraw}
-            status={status}
+            status={viewStatus}
             winnerPlayerId={outcome?.winnerPlayerId || publicState?.winnerPlayerId || null}
             legalMoves={publicState?.legalMoves || []}
             onMove={(from, to, promotion) => dispatchAction({ type: 'MOVE', from, to, promotion })}
@@ -388,7 +389,7 @@ export const ActiveMatchView: React.FC<ActiveMatchViewProps> = ({
             consecutiveSixes={publicState?.consecutiveSixes || 0}
             waitingForMove={publicState?.waitingForMove || false}
             myPlayerId={myUserId}
-            status={status}
+            status={viewStatus}
             winnerPlayerId={outcome?.winnerPlayerId || publicState?.winnerPlayerId || null}
             onRollDice={() => dispatchAction({ type: 'ROLL_DICE' })}
             onMoveToken={(tokenId) => dispatchAction({ type: 'MOVE_TOKEN', tokenId })}

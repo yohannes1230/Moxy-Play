@@ -959,7 +959,7 @@ export function setupSocketIO(
 
         const { matchId } = parseResult.data;
 
-        const multiMatch = multiGameCoordinator.getMatch(matchId);
+        let multiMatch = multiGameCoordinator.getMatch(matchId);
 
         if (!multiMatch) {
           const cachedMissAt = unknownMatchCache.get(matchId);

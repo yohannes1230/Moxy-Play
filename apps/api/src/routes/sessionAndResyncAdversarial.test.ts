@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { createServer } from 'node:http';
-import { io as Client, type Socket as ClientSocket } from 'socket.io-client';
+import { io as Client } from 'socket.io-client';
 import jwt from 'jsonwebtoken';
 import { buildServer } from '../server.js';
 import {
