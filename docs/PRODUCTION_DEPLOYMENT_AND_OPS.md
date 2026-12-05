@@ -28,26 +28,26 @@ All variables are defined in `.env.example` and validated at startup by `loadEnv
 - `WEB_APP_URL` **must** start with `https://`.
 - `TELEGRAM_WEBHOOK_SECRET` **must** be >= 16 characters.
 - `JWT_SECRET` **must** be >= 32 characters (cryptographically random, never the `.env.example` placeholder).
-- `MVP_MONETIZATION_ENABLED` **must** remain `false`.
+- `MVP_MONETIZATION_ENABLED` is hardcoded to `false` in `packages/shared/src/payment/index.ts` (not a runtime configuration switch).
 
-| Variable                           | Component    | Purpose                           | Production Requirement                         |
-| :--------------------------------- | :----------- | :-------------------------------- | :--------------------------------------------- |
-| `NODE_ENV`                         | All          | Runtime mode                      | `production`                                   |
-| `PORT` / `BOT_PORT` / `HOST`       | API / Bot    | HTTP bind ports & interface       | `3000` / `3001` / `0.0.0.0`                    |
-| `CORS_ORIGIN`                      | API          | Allowed Mini App origin(s)        | `https://<YOUR_WEB_DOMAIN>` (no `*`)           |
-| `WEB_APP_URL`                      | Bot / API    | Telegram Mini App HTTPS URL       | `https://<YOUR_WEB_DOMAIN>`                    |
-| `VITE_API_URL` / `VITE_SOCKET_URL` | Web (build)  | API & WebSocket base URLs         | `https://<YOUR_API_DOMAIN>`                    |
-| `DATABASE_URL`                     | API / Worker | PostgreSQL 16 connection string   | Managed PG16 TLS URI                           |
-| `REDIS_URL`                        | API / Worker | Redis 7 connection string         | Authenticated Redis 7 URI                      |
-| `JWT_SECRET`                       | API          | HS256 JWT signing secret          | >=32 random bytes                              |
-| `SESSION_EXPIRY_SECONDS`           | API          | Access token TTL                  | `900` (15m)                                    |
-| `TELEGRAM_BOT_TOKEN`               | API / Bot    | Official `@MOXYPLAYBot` token     | Secret manager (never commit)                  |
-| `TELEGRAM_WEBHOOK_SECRET`          | Bot          | `X-Telegram-Bot-Api-Secret-Token` | >=16 random chars                              |
-| `TERMS_URL` / `PRIVACY_URL`        | API / Web    | Legal policy public URLs          | `https://<YOUR_WEB_DOMAIN>/terms` & `/privacy` |
-| `RECONCILE_INTERVAL_MS`            | Worker       | Deadline reconciliation period    | `30000`                                        |
-| `TIMER_REQUEUE_BASE_DELAY_MS`      | Worker       | Transient timer backoff base      | `5000`                                         |
-| `ENABLE_DEV_MOCK_AUTH`             | API          | Dev mock login switch             | `false` (mandatory)                            |
-| `MVP_MONETIZATION_ENABLED`         | All          | Real-money gaming kill switch     | `false` (mandatory)                            |
+| Variable                           | Component      | Purpose                           | Production Requirement                                 |
+| :--------------------------------- | :------------- | :-------------------------------- | :----------------------------------------------------- |
+| `NODE_ENV`                         | All            | Runtime mode                      | `production`                                           |
+| `PORT` / `BOT_PORT` / `HOST`       | API / Bot      | HTTP bind ports & interface       | `3000` / `3001` / `0.0.0.0`                            |
+| `CORS_ORIGIN`                      | API            | Allowed Mini App origin(s)        | `https://<YOUR_WEB_DOMAIN>` (no `*`)                   |
+| `WEB_APP_URL`                      | Bot / API      | Telegram Mini App HTTPS URL       | `https://<YOUR_WEB_DOMAIN>`                            |
+| `VITE_API_URL` / `VITE_SOCKET_URL` | Web (build)    | API & WebSocket base URLs         | `https://<YOUR_API_DOMAIN>`                            |
+| `DATABASE_URL`                     | API / Worker   | PostgreSQL 16 connection string   | Managed PG16 TLS URI                                   |
+| `REDIS_URL`                        | API / Worker   | Redis 7 connection string         | Authenticated Redis 7 URI                              |
+| `JWT_SECRET`                       | API            | HS256 JWT signing secret          | >=32 random bytes                                      |
+| `SESSION_EXPIRY_SECONDS`           | API            | Access token TTL                  | `900` (15m)                                            |
+| `TELEGRAM_BOT_TOKEN`               | API / Bot      | Official `@MOXYPLAYBot` token     | Secret manager (never commit)                          |
+| `TELEGRAM_WEBHOOK_SECRET`          | Bot            | `X-Telegram-Bot-Api-Secret-Token` | >=16 random chars                                      |
+| `TERMS_URL` / `PRIVACY_URL`        | API / Web      | Legal policy public URLs          | `https://<YOUR_WEB_DOMAIN>/terms` & `/privacy`         |
+| `RECONCILE_INTERVAL_MS`            | Worker         | Deadline reconciliation period    | `30000`                                                |
+| `TIMER_REQUEUE_BASE_DELAY_MS`      | Worker         | Transient timer backoff base      | `5000`                                                 |
+| `ENABLE_DEV_MOCK_AUTH`             | API            | Dev mock login switch             | `false` (mandatory)                                    |
+| `MVP_MONETIZATION_ENABLED`         | Shared Payment | Real-money gaming kill switch     | Hardcoded `false` in source (not a runtime env switch) |
 
 ---
 
@@ -71,9 +71,11 @@ All variables are defined in `.env.example` and validated at startup by `loadEnv
 
 1. **Redis Persistence:** Enable AOF (`--appendonly yes`, already configured in `infra/docker/docker-compose.yml`) and `requirepass`. Do **not** deploy Redis Cluster without refactoring multi-key Lua scripts (`TD-004` / `ADR-040`).
 2. **Ready-Check & Match Deadline Recovery:**
-   - `apps/api/src/server.ts` initializes `RedisMatchmakingService(env.REDIS_URL, { recoveryIntervalMs: 5000 })`, runs `recoverExpiredReadyChecks()` on startup, and calls `close()` on `onClose`.
+   - `apps/api/src/server.ts` initializes `RedisMatchmakingService(env.REDIS_URL, { recoveryIntervalMs: 5000, onRecoveryError })`, runs `recoverExpiredReadyChecks()` on startup (logging failures via `app.log.error` without exposing credentials), and calls `close()` on `onClose`.
    - `apps/worker` runs `PeriodicDeadlineReconciler` (`RECONCILE_INTERVAL_MS=30000`) to recover missing BullMQ `match-timers` jobs from PostgreSQL and mark exhausted/permanent failures `DISPUTED`.
-3. **Redis Loss Recovery:** If Redis is flushed/restarted, in-flight 5s ready checks expire cleanly; active matches in PostgreSQL remain durable and `PeriodicDeadlineReconciler` re-enqueues missing BullMQ deadline jobs within 30s.
+3. **Redis Restart (AOF) vs. Deliberate Flush / Data Loss:**
+   - On a clean Redis restart with AOF persistence (`--appendonly yes`), active `mm:*` keys and BullMQ jobs reload from disk, and `recoverExpiredReadyChecks()` reconciles any overdue 5s ready-check deadlines.
+   - On a deliberate Redis flush (`FLUSHDB`/`FLUSHALL`) or unpersisted Redis data loss, ephemeral matchmaking queues and 5s ready-check sessions (`mm:*`) do **not** survive and affected players must re-queue; however, active matches in PostgreSQL remain durable and `PeriodicDeadlineReconciler` re-enqueues missing BullMQ match deadline jobs within 30s.
 
 ---
 

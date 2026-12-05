@@ -9,6 +9,7 @@ import {
 import {
   TRIVIA_QUESTIONS,
   getEligibleTriviaQuestions,
+  isTriviaEnabledInEnvironment,
   validateTriviaQuestionBank,
   type TriviaQuestionRecord,
 } from './questions.js';
@@ -16,6 +17,7 @@ import {
 export {
   TRIVIA_QUESTIONS,
   getEligibleTriviaQuestions,
+  isTriviaEnabledInEnvironment,
   validateTriviaQuestionBank,
   type TriviaQuestionRecord,
 };

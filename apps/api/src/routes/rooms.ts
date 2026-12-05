@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import type { FastifyPluginAsync } from 'fastify';
 import { createRoomSchema, joinRoomSchema, roomInviteQuerySchema } from '@moxy-play/validation';
 import { toSafeRoomDto } from '@moxy-play/shared';
-import { getEligibleTriviaQuestions } from '@moxy-play/game-engine';
+import { isTriviaEnabledInEnvironment } from '@moxy-play/game-engine';
 import { createRateLimiter } from '../utils/rateLimiter.js';
 
 export const KNOWN_GAMES: Record<string, { id: string; slug: string; name: string }> = {
@@ -50,7 +50,7 @@ export const roomRoutes: FastPluginAsync = async (app) => {
       if (
         process.env.NODE_ENV === 'production' &&
         (gameSlug === 'trivia' || gameSlug === 'quick-trivia') &&
-        getEligibleTriviaQuestions('production').length < 5
+        !isTriviaEnabledInEnvironment('production')
       ) {
         return reply.status(503).send({
           error: {

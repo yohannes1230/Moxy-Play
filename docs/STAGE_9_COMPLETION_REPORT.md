@@ -11,7 +11,7 @@
 
 - **Stage 9 Development & Deployment Preparation:** **COMPLETE** (ready for owner review and controlled staging deployment).
 - **Public Launch Authorization:** **NOT AUTHORIZED** until mandatory owner decisions (`DEC-001`..`DEC-003`), finalized legal policy URLs (`TERMS_URL`, `PRIVACY_URL`), and production credentials/webhook activation are provided (`TD-006`).
-- **Monetization Restriction:** `MVP_MONETIZATION_ENABLED=false` remains strictly enforced.
+- **Monetization Restriction:** `MVP_MONETIZATION_ENABLED = false` is hardcoded in `packages/shared/src/payment/index.ts` (not a runtime configuration switch).
 
 ---
 
@@ -22,17 +22,18 @@
    - Upgraded `zod` to `^4.6.7` across `packages/config`, `packages/shared`, `packages/validation`, `apps/api`, and `apps/worker`; updated Zod 4 schema syntax (`error` on `z.enum`/`z.literal` and `z.guid()` for canonical/PostgreSQL UUID compatibility) in `packages/config/src/env.ts`, `packages/validation/src/player.ts`, `packages/validation/src/action.ts`, `packages/validation/src/room.ts`, `apps/worker/src/queues/timers.ts`, and `apps/api/src/socket/bullmqReliability.integration.test.ts`.
    - Added pnpm overrides `"engine.io": ">=6.6.12"` (`6.6.13`) and `"ws": ">=8.23.0"` (`8.23.1`) in root `package.json`.
    - Verified `pnpm audit --prod --audit-level=high` reports **0 known vulnerabilities**.
-2. **Task 2 — Ready-Check Recovery Activation (`TD-001`):**
-   - Wired `new RedisMatchmakingService(env.REDIS_URL, { recoveryIntervalMs: 5000 })`, startup `recoverExpiredReadyChecks()`, and `onClose` shutdown cleanup in `apps/api/src/server.ts`.
-   - Added interval restart recovery test in `apps/api/src/services/redisMatchmakingAdversarial.test.ts`.
-3. **Task 3 — Data Retention & Privacy (`TD-003`):**
-   - Documented full PII inventory, 30-day `DELETION_PENDING` scrub behavior, `audit_logs` / `match_snapshots` retention boundaries, and legal sign-off items in `docs/DATA_RETENTION_AND_PRIVACY.md`.
-4. **Task 4 — Trivia Production Gate (`TD-005`):**
+2. **Task 2 — Ready-Check Recovery Activation & Error Visibility (`TD-001`):**
+   - Wired `new RedisMatchmakingService(env.REDIS_URL, { recoveryIntervalMs: 5000, onRecoveryError })`, startup `recoverExpiredReadyChecks()` with structured `app.log.error` logging, and `onClose` shutdown cleanup in `apps/api/src/server.ts`.
+   - Updated `apps/api/src/services/redisMatchmaking.ts` so periodic recovery failures invoke `onRecoveryError` (or `console.error` fallback) without leaking credentials or user PII.
+   - Added interval restart recovery test in `apps/api/src/services/redisMatchmakingAdversarial.test.ts` and periodic recovery error test in `apps/api/src/routes/stage9ProductionGuards.test.ts`.
+3. **Task 3 — Data Retention & Privacy (`TD-003` — Documented Pending Legal Review):**
+   - Documented full PII inventory, 30-day `DELETION_PENDING` scrub behavior, `audit_logs` / `match_snapshots` retention boundaries, and legal sign-off items in `docs/DATA_RETENTION_AND_PRIVACY.md` (remains pending legal review).
+4. **Task 4 — Trivia Production Gate (`TD-005` — Safely Disabled Until Editorial Approval):**
    - Kept all 152 unreviewed questions (`reviewed: false`) blocked from production gameplay without artificial approval.
-   - Added fail-closed `NODE_ENV=production` guards in `apps/api/src/routes/rooms.ts` (`503 GAME_TEMPORARILY_DISABLED`) and `apps/api/src/socket/index.ts` (`GAME_TEMPORARILY_DISABLED`) alongside `QuickTriviaEngine`'s `TRIVIA_REVIEW_REQUIRED` check.
+   - Added safe non-throwing `isTriviaEnabledInEnvironment()` in `packages/game-engine/src/trivia/questions.ts` (re-exported via `packages/game-engine/src/trivia/index.ts`), and wired fail-closed `NODE_ENV=production` guards in `apps/api/src/routes/rooms.ts` (HTTP `503 GAME_TEMPORARILY_DISABLED`) and `apps/api/src/socket/index.ts` (Socket.IO `GAME_TEMPORARILY_DISABLED`) alongside `QuickTriviaEngine`'s `TRIVIA_REVIEW_REQUIRED` check.
+   - Verified both production entry points in `apps/api/src/routes/stage9ProductionGuards.test.ts`.
 5. **Task 5 — Production Configuration & Operations:**
-   - Updated `.env.example` with legal URLs, worker reconciliation intervals, Vite build-time URLs, and `MVP_MONETIZATION_ENABLED=false`.
-   - Created `docs/PRODUCTION_DEPLOYMENT_AND_OPS.md` covering environment validation, PG16 migrations/pooling/backups, Redis 7 AOF/recovery, Telegram webhook preparation (without unauthorized live activation), Web HTTPS/CORS, and monitoring/alerts.
+   - Updated `.env.example` (clarifying `MVP_MONETIZATION_ENABLED` is a source constant, not a runtime switch) and `docs/PRODUCTION_DEPLOYMENT_AND_OPS.md` (distinguishing Redis AOF restart from deliberate flush/data loss).
 
 ---
 
@@ -54,8 +55,10 @@
 
 ## 4. Verification Summary
 
-- **Executed Checks:** `pnpm audit --prod --audit-level=high`, `pnpm format`, `pnpm lint`, `pnpm typecheck`, `pnpm build`, `pnpm security:scan`, and targeted unit + PG16/Redis 7 tests (`env.test.ts`, `player.test.ts`, `room.test.ts`, `phone.test.ts`, `redisMatchmakingAdversarial.test.ts`, `timers.test.ts`, `timerFailurePolicy.test.ts`).
-- **Not Re-Executed (Preserved from Stage 8):** Full 750-match `simulate:all` and 61-file full regression suite (not re-run in full per Stage 9 §2/§5 continuity rules; targeted suites executed for all Stage 9 changes).
+- **Stage 9 Primary Targeted Verification (9 files, 71 tests on live PG16 & Redis 7):** `packages/config/src/env.test.ts` (8), `packages/validation/src/player.test.ts` (14), `packages/validation/src/room.test.ts` (14), `packages/validation/src/phone.test.ts` (11), `apps/api/src/services/redisMatchmakingAdversarial.test.ts` (5), `apps/worker/src/queues/timers.test.ts` (5), `apps/worker/src/queues/timerFailurePolicy.test.ts` (2), `packages/game-engine/src/stage8Simulations.test.ts` (6), and `packages/shared/src/db/canonicalGames.integration.test.ts` (6).
+- **Stage 9 Final Corrections Targeted Verification:** `apps/api/src/routes/stage9ProductionGuards.test.ts` (3 tests: Trivia REST 503, Trivia Socket `GAME_TEMPORARILY_DISABLED`, periodic recovery error visibility), `packages/game-engine/src/trivia/questions.test.ts` (3 tests), `apps/api/src/routes/rooms.test.ts`, and `apps/api/src/socket/index.test.ts`.
+- **Quality & Security Gates:** `pnpm audit --prod --audit-level=high` (0 known vulnerabilities), `pnpm format`, `pnpm lint`, `pnpm typecheck`, `pnpm build`, `pnpm security:scan` (0 secrets across 230 files / 33 commits).
+- **Not Re-Executed (Preserved from Stage 8):** Full 750-match `simulate:all` and 61-file full regression suite (preserved from Stage 8 per Stage 9 continuity rules).
 
 ---
 

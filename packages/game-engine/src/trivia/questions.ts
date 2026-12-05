@@ -1485,3 +1485,17 @@ export function getEligibleTriviaQuestions(
   }
   return eligible;
 }
+
+/**
+ * Safe non-throwing check for HTTP/Socket entry points to determine whether
+ * Quick Trivia has passed editorial review for the given environment.
+ */
+export function isTriviaEnabledInEnvironment(
+  nodeEnv: string | undefined = process.env.NODE_ENV
+): boolean {
+  try {
+    return getEligibleTriviaQuestions(nodeEnv).length >= 5;
+  } catch {
+    return false;
+  }
+}

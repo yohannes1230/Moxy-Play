@@ -114,7 +114,21 @@ export async function buildServer(options: BuildServerOptions = {}) {
 
   const ownedMatchmakingService =
     !options.matchmakingService && env.REDIS_URL && env.NODE_ENV !== 'test'
-      ? new RedisMatchmakingService(env.REDIS_URL, { recoveryIntervalMs: 5000 })
+      ? new RedisMatchmakingService(env.REDIS_URL, {
+          recoveryIntervalMs: 5000,
+          onRecoveryError: (err) => {
+            app.log.error(
+              {
+                err:
+                  err instanceof Error
+                    ? { name: err.name, message: err.message }
+                    : { message: String(err) },
+                recoveryIntervalMs: 5000,
+              },
+              'Matchmaking periodic ready-check recovery failed'
+            );
+          },
+        })
       : undefined;
   const matchmakingService =
     options.matchmakingService || ownedMatchmakingService || new InMemoryMatchmakingService();
@@ -184,7 +198,18 @@ export async function buildServer(options: BuildServerOptions = {}) {
   });
 
   if (ownedMatchmakingService) {
-    void ownedMatchmakingService.recoverExpiredReadyChecks().catch(() => {});
+    void ownedMatchmakingService.recoverExpiredReadyChecks().catch((err: unknown) => {
+      app.log.error(
+        {
+          err:
+            err instanceof Error
+              ? { name: err.name, message: err.message }
+              : { message: String(err) },
+          phase: 'startup',
+        },
+        'Matchmaking startup ready-check recovery failed'
+      );
+    });
   }
 
   app.addHook('onClose', async () => {

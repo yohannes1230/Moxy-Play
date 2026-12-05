@@ -15,6 +15,8 @@ export interface RedisMatchmakingOptions {
   nowMs?: () => number;
   /** Optional periodic recovery interval (ms) for missed ready-check deadlines. */
   recoveryIntervalMs?: number;
+  /** Optional error hook for periodic ready-check recovery failures. */
+  onRecoveryError?: (error: unknown) => void;
 }
 
 const LUA_READ_NOW_MS = `
@@ -47,11 +49,21 @@ export class RedisMatchmakingService implements IMatchmakingService {
     this.nowMsOverride = options.nowMs;
 
     if (options.recoveryIntervalMs && options.recoveryIntervalMs > 0) {
+      const recoveryIntervalMs = options.recoveryIntervalMs;
       this.recoveryTimer = setInterval(() => {
         if (!this.closed) {
-          void this.recoverExpiredReadyChecks().catch(() => {});
+          void this.recoverExpiredReadyChecks().catch((err: unknown) => {
+            if (options.onRecoveryError) {
+              options.onRecoveryError(err);
+            } else {
+              const message = err instanceof Error ? err.message : String(err);
+              console.error(
+                `[RedisMatchmaking:PeriodicRecoveryError] intervalMs=${recoveryIntervalMs}: ${message}`
+              );
+            }
+          });
         }
-      }, options.recoveryIntervalMs);
+      }, recoveryIntervalMs);
       this.recoveryTimer.unref?.();
     }
   }

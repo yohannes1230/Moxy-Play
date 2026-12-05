@@ -15,7 +15,7 @@ import type {
   GameOutcome,
 } from '@moxy-play/shared';
 import { resolveCanonicalGame, MATCH_EVENTS_CHANNEL } from '@moxy-play/shared';
-import { getEligibleTriviaQuestions } from '@moxy-play/game-engine';
+import { isTriviaEnabledInEnvironment } from '@moxy-play/game-engine';
 import {
   joinRoomSchema,
   leaveRoomSchema,
@@ -618,7 +618,7 @@ export function setupSocketIO(
         if (
           process.env.NODE_ENV === 'production' &&
           (gameSlug === 'trivia' || gameSlug === 'quick-trivia') &&
-          getEligibleTriviaQuestions('production').length < 5
+          !isTriviaEnabledInEnvironment('production')
         ) {
           socket.emit('game:action_rejected', {
             matchId: '',
