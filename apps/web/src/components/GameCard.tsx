@@ -9,7 +9,18 @@ export interface GameInfo {
   players: string;
   icon: string;
   color: string;
-  status: 'available' | 'coming_soon';
+  status:
+    | 'available'
+    | 'coming_soon'
+    | 'AVAILABLE'
+    | 'TEMPORARILY_DISABLED'
+    | 'COMING_SOON'
+    | 'UNAVAILABLE_CONFIG'
+    | 'UNAVAILABLE_OPERATIONAL'
+    | 'PLANNED';
+  isPlayable?: boolean;
+  statusLabel?: string;
+  unavailableReason?: string;
 }
 
 export interface GameCardProps {
@@ -18,7 +29,17 @@ export interface GameCardProps {
 }
 
 export const GameCard: React.FC<GameCardProps> = ({ game, onSelect }) => {
-  const isAvailable = game.status === 'available';
+  const isAvailable =
+    game.isPlayable !== undefined
+      ? game.isPlayable
+      : game.status === 'available' || game.status === 'AVAILABLE';
+  const badgeText =
+    game.statusLabel ??
+    (game.status === 'TEMPORARILY_DISABLED'
+      ? 'Temporarily Disabled'
+      : game.status === 'UNAVAILABLE_OPERATIONAL' || game.status === 'UNAVAILABLE_CONFIG'
+        ? 'Temporarily Unavailable'
+        : 'Coming Soon');
 
   return (
     <div
@@ -55,7 +76,7 @@ export const GameCard: React.FC<GameCardProps> = ({ game, onSelect }) => {
             Play <Play className="w-3 h-3 fill-current" />
           </span>
         ) : (
-          <span className="text-slate-400 italic">Coming Soon</span>
+          <span className="text-amber-400/90 italic">{badgeText}</span>
         )}
       </div>
     </div>

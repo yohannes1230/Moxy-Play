@@ -1,7 +1,7 @@
 import fastify from 'fastify';
 import cors from '@fastify/cors';
 import sensible from '@fastify/sensible';
-import { loadEnv } from '@moxy-play/config';
+import { loadEnv, parseTrustProxy } from '@moxy-play/config';
 import { Redis } from 'ioredis';
 import {
   type IPlayerRepository,
@@ -20,9 +20,9 @@ import {
   ensureCanonicalGames,
   postgres,
 } from '@moxy-play/shared';
-import { healthRoutes } from './routes/health.js';
+import { healthRoutes, type ReadinessChecker } from './routes/health.js';
 import { authRoutes } from './routes/auth.js';
-import { playerRoutes, lobbyRoutes } from './routes/players.js';
+import { playerRoutes, lobbyRoutes, gamesRoutes } from './routes/players.js';
 import { roomRoutes } from './routes/rooms.js';
 import { createAuthHooks } from './middleware/auth.js';
 import { setupSocketIO } from './socket/index.js';
@@ -72,13 +72,52 @@ export async function buildServer(options: BuildServerOptions = {}) {
     }
   }
 
+  const trustProxy = parseTrustProxy(env.TRUST_PROXY);
   const app = fastify({
+    trustProxy,
     logger: {
       level: env.LOG_LEVEL,
+      redact: {
+        paths: [
+          'req.headers.authorization',
+          'req.headers["x-telegram-bot-api-secret-token"]',
+          '*.token',
+          '*.refreshToken',
+          '*.initData',
+        ],
+        censor: '[REDACTED]',
+      },
     },
   });
 
   await app.register(sensible);
+
+  // Security headers compatible with Telegram Mini App WebView
+  app.addHook('onSend', async (_request, reply, payload) => {
+    reply.header('X-Content-Type-Options', 'nosniff');
+    reply.header('Referrer-Policy', 'strict-origin-when-cross-origin');
+    reply.header('X-Permitted-Cross-Domain-Policies', 'none');
+    reply.header('Cross-Origin-Resource-Policy', 'cross-origin');
+    reply.header(
+      'Content-Security-Policy',
+      "default-src 'none'; frame-ancestors https://web.telegram.org https://*.telegram.org"
+    );
+    if (env.NODE_ENV === 'production' && env.WEB_APP_URL.startsWith('https://')) {
+      reply.header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    return payload;
+  });
+
+  const ownedRateLimitRedis =
+    env.REDIS_URL && env.NODE_ENV !== 'test'
+      ? new Redis(env.REDIS_URL, { maxRetriesPerRequest: 1, enableOfflineQueue: false })
+      : null;
+  if (ownedRateLimitRedis) {
+    ownedRateLimitRedis.on('error', (err) => {
+      app.log.warn({ err: err.message }, 'Rate-limit Redis connection warning');
+    });
+  }
+  app.decorate('rateLimitRedis', ownedRateLimitRedis);
 
   // Initialize Repositories and Services
   const playerRepo =
@@ -167,11 +206,47 @@ export async function buildServer(options: BuildServerOptions = {}) {
     credentials: true,
   });
 
+  let totalHttpRequests = 0;
+  let totalHttpErrors = 0;
+  app.addHook('onResponse', async (_request, reply) => {
+    totalHttpRequests += 1;
+    if (reply.statusCode >= 500) {
+      totalHttpErrors += 1;
+    }
+  });
+
+  const readinessChecker: ReadinessChecker = {
+    checkPostgres: ownedAuthPgClient
+      ? async () => {
+          const timeout = new Promise<never>((_res, rej) =>
+            setTimeout(() => rej(new Error('PG_READY_TIMEOUT')), 1500)
+          );
+          await Promise.race([ownedAuthPgClient`SELECT 1`, timeout]);
+          return true;
+        }
+      : undefined,
+    checkRedis: ownedRateLimitRedis
+      ? async () => {
+          const timeout = new Promise<never>((_res, rej) =>
+            setTimeout(() => rej(new Error('REDIS_READY_TIMEOUT')), 1500)
+          );
+          const pong = await Promise.race([ownedRateLimitRedis.ping(), timeout]);
+          return pong === 'PONG';
+        }
+      : undefined,
+    getMetrics: () => ({
+      httpRequestsTotal: totalHttpRequests,
+      http5xxTotal: totalHttpErrors,
+    }),
+  };
+  app.decorate('readinessChecker', readinessChecker);
+
   // Register API routes
   await app.register(healthRoutes, { prefix: '/api/v1/health' });
   await app.register(authRoutes, { prefix: '/api/v1/auth' });
   await app.register(playerRoutes, { prefix: '/api/v1/players' });
   await app.register(lobbyRoutes, { prefix: '/api/v1/lobby' });
+  await app.register(gamesRoutes, { prefix: '/api/v1/games' });
   await app.register(roomRoutes, { prefix: '/api/v1/rooms' });
 
   const ownedTimerScheduler =
@@ -224,6 +299,9 @@ export async function buildServer(options: BuildServerOptions = {}) {
     }
     if (ownedAuthPgClient) {
       await ownedAuthPgClient.end({ timeout: 2 }).catch(() => {});
+    }
+    if (ownedRateLimitRedis) {
+      await ownedRateLimitRedis.quit().catch(() => {});
     }
   });
 

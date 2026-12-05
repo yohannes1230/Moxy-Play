@@ -7,10 +7,18 @@ export const environmentSchema = z
     NODE_ENV: z.enum(['development', 'production', 'test'], {
       error: 'NODE_ENV is required and must be explicitly set to development, production, or test',
     }),
+    APP_ENV: z.enum(['development', 'local_staging', 'staging', 'production', 'test']).optional(),
     PORT: z.coerce.number().default(3000),
     BOT_PORT: z.coerce.number().default(3001),
     ADMIN_PORT: z.coerce.number().default(3002),
     HOST: z.string().default('0.0.0.0'),
+    TRUST_PROXY: z
+      .string()
+      .default('false')
+      .refine((val) => val.trim().toLowerCase() !== 'true', {
+        message:
+          'TRUST_PROXY=true (unrestricted proxy trust) is prohibited; specify hop count (e.g. 1) or explicit proxy IPs/CIDRs.',
+      }),
     CORS_ORIGIN: z.string().default('http://localhost:5173'),
     LOG_LEVEL: z.string().default('info'),
     WEB_APP_URL: z.string().url().default('http://localhost:5173'),
@@ -19,8 +27,8 @@ export const environmentSchema = z
     TELEGRAM_BOT_TOKEN: z.string().min(1, 'TELEGRAM_BOT_TOKEN is required'),
     TELEGRAM_BOT_USERNAME: z
       .string()
-      .refine((val) => val === 'MOXYPLAYBot', {
-        message: 'TELEGRAM_BOT_USERNAME must be MOXYPLAYBot',
+      .refine((val) => /^[A-Za-z0-9_]{5,32}bot$/i.test(val), {
+        message: 'TELEGRAM_BOT_USERNAME must be a valid Telegram bot username ending in bot',
       })
       .default('MOXYPLAYBot'),
     TELEGRAM_BOT_NAME: z.string().default('Moxy Play'),
@@ -93,11 +101,52 @@ export const environmentSchema = z
         });
       }
     }
+
+    // 5. Cross-environment Telegram bot isolation
+    if (
+      (data.APP_ENV === 'staging' || data.APP_ENV === 'local_staging') &&
+      data.TELEGRAM_BOT_USERNAME === 'MOXYPLAYBot'
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['TELEGRAM_BOT_USERNAME'],
+        message:
+          '[FATAL CROSS-ENV GUARD] Staging environments must use the dedicated staging bot (@moxyplay2_bot), never production @MOXYPLAYBot.',
+      });
+    }
+    if (data.APP_ENV === 'production' && data.TELEGRAM_BOT_USERNAME !== 'MOXYPLAYBot') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['TELEGRAM_BOT_USERNAME'],
+        message:
+          '[FATAL CROSS-ENV GUARD] Production environment must use official @MOXYPLAYBot, not a staging bot.',
+      });
+    }
   });
 
 export const envSchema = environmentSchema;
 
 export type Environment = z.infer<typeof environmentSchema>;
+
+export function parseTrustProxy(
+  raw?: string
+): boolean | string[] | ((address: string, hop: number) => boolean) {
+  const val = (raw ?? 'false').trim();
+  if (!val || val.toLowerCase() === 'false' || val === '0') {
+    return false;
+  }
+  if (/^[1-9]\d*$/.test(val)) {
+    const maxHops = Number(val);
+    return (_address: string, hop: number) => hop <= maxHops;
+  }
+  if (val.toLowerCase() === 'true') {
+    throw new Error('TRUST_PROXY=true is prohibited; specify hop count or explicit proxy CIDRs.');
+  }
+  return val
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+}
 
 export function validateEnv(rawEnv: Record<string, unknown> = process.env): Environment {
   const result = environmentSchema.safeParse(rawEnv);
@@ -117,12 +166,18 @@ export function validateEnv(rawEnv: Record<string, unknown> = process.env): Envi
 
 /**
  * Loads and validates environment variables.
- * Safe loading invariant: Automatically loads local .env only in non-production environments.
- * Production environments must provide variables through their orchestration platform.
+ * Safe loading invariant:
+ * - In staging (`APP_ENV=staging` or `ENV_FILE`), loads the specified env file (default `.env.staging`) without overriding deployment environment variables.
+ * - Otherwise, automatically loads local `.env` only in non-production environments.
+ * - Production environments without `APP_ENV=staging`/`ENV_FILE` must provide variables through their orchestration platform.
  */
 export function loadEnv(rawEnv?: Record<string, unknown>): Environment {
-  if (!rawEnv && process.env.NODE_ENV !== 'production') {
-    dotenv.config();
+  if (!rawEnv) {
+    if (process.env.ENV_FILE || process.env.APP_ENV === 'staging') {
+      dotenv.config({ path: process.env.ENV_FILE || '.env.staging' });
+    } else if (process.env.NODE_ENV !== 'production') {
+      dotenv.config();
+    }
   }
   return validateEnv(rawEnv || process.env);
 }

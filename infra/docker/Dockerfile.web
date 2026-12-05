@@ -1,0 +1,25 @@
+FROM node:24-alpine AS builder
+WORKDIR /app
+RUN corepack enable && corepack prepare pnpm@10.12.1 --activate
+
+ARG VITE_API_URL
+ARG VITE_SOCKET_URL
+ENV VITE_API_URL=${VITE_API_URL}
+ENV VITE_SOCKET_URL=${VITE_SOCKET_URL}
+
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
+COPY packages/game-ui/package.json packages/game-ui/
+COPY apps/web/package.json apps/web/
+
+RUN pnpm install --frozen-lockfile --filter @moxy-play/web...
+
+COPY packages/game-ui packages/game-ui
+COPY apps/web apps/web
+
+RUN pnpm --filter @moxy-play/web... run build
+
+FROM nginx:1.27-alpine AS runner
+COPY infra/docker/nginx.web.conf /etc/nginx/conf.d/default.conf
+COPY --from=builder /app/apps/web/dist /usr/share/nginx/html
+EXPOSE 80
+CMD ["nginx", "-g", "daemon off;"]

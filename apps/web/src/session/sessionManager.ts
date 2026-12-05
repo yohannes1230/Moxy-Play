@@ -10,6 +10,30 @@ export interface SessionManagerOptions {
   onTokenRefreshed: (token: string, expiresIn: number) => void;
   onSessionExpired: () => void;
   onReconnecting?: () => void;
+  retryDelaysMs?: readonly number[];
+  jitterRatio?: number;
+}
+
+const DEFAULT_RETRY_DELAYS_MS = [1000, 2000, 4000] as const;
+const PERMANENT_AUTH_ERROR_PATTERN =
+  /\b(AUTH_SESSION_REVOKED|AUTH_REFRESH_REUSE_DETECTED|AUTH_REFRESH_EXPIRED|AUTH_INVALID_CREDENTIALS|INIT_DATA_EXPIRED|VALIDATION_ERROR|UNAUTHORIZED|FORBIDDEN)\b/;
+
+export function isPermanentAuthError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const candidate = err as { status?: unknown; code?: unknown; message?: unknown };
+  if (candidate.status === 401 || candidate.status === 403 || candidate.status === 400) {
+    return true;
+  }
+  if (typeof candidate.code === 'string' && PERMANENT_AUTH_ERROR_PATTERN.test(candidate.code)) {
+    return true;
+  }
+  if (
+    typeof candidate.message === 'string' &&
+    PERMANENT_AUTH_ERROR_PATTERN.test(candidate.message)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -33,12 +57,15 @@ export class SessionManager {
   private readonly onTokenRefreshed: SessionManagerOptions['onTokenRefreshed'];
   private readonly onSessionExpired: SessionManagerOptions['onSessionExpired'];
   private readonly onReconnecting?: SessionManagerOptions['onReconnecting'];
+  private readonly retryDelaysMs: readonly number[];
+  private readonly jitterRatio: number;
+  private lastRefreshHadTransientFailure = false;
 
   private readonly handleVisibilityOrOnline = () => {
     if (this.disposed || !this.accessToken) return;
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
     const remainingMs = this.expiresAtMs - Date.now();
-    if (remainingMs <= 30_000) {
+    if (remainingMs <= 30_000 || this.lastRefreshHadTransientFailure) {
       void this.refreshNow();
     }
   };
@@ -49,6 +76,8 @@ export class SessionManager {
     this.onTokenRefreshed = options.onTokenRefreshed;
     this.onSessionExpired = options.onSessionExpired;
     this.onReconnecting = options.onReconnecting;
+    this.retryDelaysMs = options.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
+    this.jitterRatio = options.jitterRatio ?? 0.2;
 
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', this.handleVisibilityOrOnline);
@@ -82,6 +111,12 @@ export class SessionManager {
     }, delayMs);
   }
 
+  private sleepWithJitter(baseMs: number): Promise<void> {
+    const jitter = baseMs * this.jitterRatio * Math.random();
+    const delayMs = Math.max(0, Math.round(baseMs + jitter));
+    return new Promise((resolve) => setTimeout(resolve, delayMs));
+  }
+
   public async refreshNow(): Promise<string | null> {
     if (this.disposed) return null;
     if (this.inFlightRefresh) {
@@ -90,28 +125,52 @@ export class SessionManager {
 
     const task = (async () => {
       this.onReconnecting?.();
-      try {
-        if (this.refreshToken) {
-          const next = await this.refreshFn(this.refreshToken);
-          this.setSession(next);
-          this.onTokenRefreshed(next.token, next.expiresIn);
-          return next.token;
+      let sawPermanentError = false;
+
+      if (this.refreshToken) {
+        const maxAttempts = 1 + this.retryDelaysMs.length;
+        for (let attempt = 0; attempt < maxAttempts; attempt++) {
+          if (this.disposed) return null;
+          try {
+            const next = await this.refreshFn(this.refreshToken);
+            this.lastRefreshHadTransientFailure = false;
+            this.setSession(next);
+            this.onTokenRefreshed(next.token, next.expiresIn);
+            return next.token;
+          } catch (err) {
+            if (isPermanentAuthError(err)) {
+              sawPermanentError = true;
+              break;
+            }
+            this.lastRefreshHadTransientFailure = true;
+            if (attempt < this.retryDelaysMs.length) {
+              await this.sleepWithJitter(this.retryDelaysMs[attempt]!);
+            }
+          }
         }
-      } catch {
-        // Fall through to Telegram initData re-auth fallback
       }
 
-      if (this.reauthTelegramFn) {
+      if (this.reauthTelegramFn && (sawPermanentError || this.expiresAtMs <= Date.now())) {
         try {
           const reauthed = await this.reauthTelegramFn();
           if (reauthed) {
+            this.lastRefreshHadTransientFailure = false;
             this.setSession(reauthed);
             this.onTokenRefreshed(reauthed.token, reauthed.expiresIn);
             return reauthed.token;
           }
-        } catch {
-          // Re-auth also failed -> session expired
+        } catch (err) {
+          if (isPermanentAuthError(err)) {
+            sawPermanentError = true;
+          }
         }
+      }
+
+      // If only transient network failures occurred and the access token is still valid,
+      // preserve the session and schedule a quick retry instead of forcing re-login.
+      if (!sawPermanentError && this.accessToken && this.expiresAtMs > Date.now()) {
+        this.scheduleNextRefresh(Math.min(5_000, Math.max(1_000, this.expiresAtMs - Date.now())));
+        return this.accessToken;
       }
 
       this.accessToken = null;

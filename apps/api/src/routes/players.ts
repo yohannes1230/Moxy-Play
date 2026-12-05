@@ -5,7 +5,12 @@ import {
   requestDeletionSchema,
   cancelDeletionSchema,
 } from '@moxy-play/validation';
-import { toPlayerProfileDto, ACTIVE_TERMS_POLICY_VERSION } from '@moxy-play/shared';
+import {
+  toPlayerProfileDto,
+  ACTIVE_TERMS_POLICY_VERSION,
+  getAuthoritativeGameCatalogue,
+} from '@moxy-play/shared';
+import { isTriviaEnabledInEnvironment } from '@moxy-play/game-engine';
 
 export const playerRoutes: FastifyPluginAsync = async (fastify) => {
   // GET /api/v1/players/me (Protected: Requires Authenticated Session)
@@ -175,81 +180,31 @@ export const playerRoutes: FastifyPluginAsync = async (fastify) => {
   });
 };
 
+export const gamesRoutes: FastifyPluginAsync = async (fastify) => {
+  fastify.get('/', async (_request, reply) => {
+    const nodeEnv = process.env.NODE_ENV ?? 'development';
+    const games = getAuthoritativeGameCatalogue({
+      nodeEnv,
+      triviaEnabled: isTriviaEnabledInEnvironment(nodeEnv),
+    });
+    return reply.status(200).send({
+      games,
+      timestamp: new Date().toISOString(),
+    });
+  });
+};
+
 export const lobbyRoutes: FastifyPluginAsync = async (fastify) => {
   // GET /api/v1/lobby (Protected: Requires Authenticated Session)
   fastify.get('/', { preHandler: [fastify.authenticate] }, async (request, reply) => {
     const player = request.player!;
     const stats = await fastify.playerRepo.getPlayerStats(player.id);
+    const nodeEnv = process.env.NODE_ENV ?? 'development';
 
-    const catalogue = [
-      {
-        slug: 'xo',
-        name: 'XO (Tic-Tac-Toe)',
-        category: 'QUICK',
-        description: 'Fast-paced tactical duels. Place 3 in a line to claim victory.',
-        players: '2 Players',
-        icon: '⭕',
-        color: 'bg-indigo-600/20 text-indigo-400 border border-indigo-500/30',
-        status: 'AVAILABLE',
-        isPlayable: true,
-      },
-      {
-        slug: 'ludo',
-        name: 'Ludo',
-        category: 'BOARD',
-        description: 'Roll the dice, race your tokens home, and capture opponents.',
-        players: '2-4 Players',
-        icon: '🎲',
-        color: 'bg-emerald-600/20 text-emerald-400 border border-emerald-500/30',
-        status: 'AVAILABLE',
-        isPlayable: true,
-      },
-      {
-        slug: 'chess',
-        name: 'Chess',
-        category: 'STRATEGY',
-        description: 'Master the board with classic strategic maneuvers and standard chess rules.',
-        players: '2 Players',
-        icon: '♟️',
-        color: 'bg-amber-600/20 text-amber-400 border border-amber-500/30',
-        status: 'AVAILABLE',
-        isPlayable: true,
-      },
-      {
-        slug: 'connect4',
-        name: 'Connect Four',
-        category: 'STRATEGY',
-        description:
-          'Drop discs and connect 4 of your color vertically, horizontally, or diagonally.',
-        players: '2 Players',
-        icon: '🔴',
-        color: 'bg-rose-600/20 text-rose-400 border border-rose-500/30',
-        status: 'AVAILABLE',
-        isPlayable: true,
-      },
-      {
-        slug: 'rps',
-        name: 'Rock Paper Scissors',
-        category: 'QUICK',
-        description: 'Simultaneous move showdowns. Best of 3 or 5 rounds.',
-        players: '2 Players',
-        icon: '✂️',
-        color: 'bg-cyan-600/20 text-cyan-400 border border-cyan-500/30',
-        status: 'AVAILABLE',
-        isPlayable: true,
-      },
-      {
-        slug: 'trivia',
-        name: 'Quick Trivia',
-        category: 'PARTY',
-        description: 'Fast-paced multiplayer trivia. Answer fast for maximum points.',
-        players: '2-8 Players',
-        icon: '🧠',
-        color: 'bg-purple-600/20 text-purple-400 border border-purple-500/30',
-        status: 'AVAILABLE',
-        isPlayable: true,
-      },
-    ];
+    const catalogue = getAuthoritativeGameCatalogue({
+      nodeEnv,
+      triviaEnabled: isTriviaEnabledInEnvironment(nodeEnv),
+    });
 
     return reply.status(200).send({
       player: toPlayerProfileDto(player, stats),

@@ -265,4 +265,33 @@ describe('P0-2 Session Refresh & P0-3 Private-Room Authorization Security Tests'
       await new Promise<void>((resolve) => httpServer.close(() => resolve()));
     }
   });
+
+  it('Phase 3: enforces Telegram-compatible security headers and blocks X-Forwarded-For rate-limit spoofing when TRUST_PROXY=false', async () => {
+    const headerRes = await app.inject({ method: 'GET', url: '/api/v1/games' });
+    expect(headerRes.statusCode).toBe(200);
+    expect(headerRes.headers['x-content-type-options']).toBe('nosniff');
+    expect(headerRes.headers['referrer-policy']).toBe('strict-origin-when-cross-origin');
+    expect(headerRes.headers['cross-origin-resource-policy']).toBe('cross-origin');
+    expect(String(headerRes.headers['content-security-policy'])).toContain(
+      'https://web.telegram.org'
+    );
+
+    // Send 21 requests with rotating spoofed X-Forwarded-For headers from the same socket IP;
+    // because TRUST_PROXY=false, request.ip remains 127.0.0.1 and the 21st request MUST be 429.
+    let lastStatus = 200;
+    for (let i = 0; i < 21; i++) {
+      const r = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/refresh',
+        headers: { 'x-forwarded-for': `203.0.113.${i + 1}` },
+        payload: { refreshToken: 'invalid-token-value' },
+      });
+      lastStatus = r.statusCode;
+      if (lastStatus === 429) {
+        expect(Number(r.headers['retry-after'])).toBeGreaterThanOrEqual(1);
+        break;
+      }
+    }
+    expect(lastStatus).toBe(429);
+  });
 });

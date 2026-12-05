@@ -19,11 +19,25 @@ export const KNOWN_GAMES: Record<string, { id: string; slug: string; name: strin
 };
 
 export const roomRoutes: FastPluginAsync = async (app) => {
+  const rateLimitRedis =
+    (app as { rateLimitRedis?: import('ioredis').Redis | null }).rateLimitRedis ?? null;
   const joinRateLimiter = createRateLimiter({
-    redis: (app as { rateLimitRedis?: import('ioredis').Redis | null }).rateLimitRedis ?? null,
+    redis: rateLimitRedis,
     windowMs: 60_000,
     maxAttempts: 10,
     prefix: 'rooms_join',
+  });
+  const createRoomRateLimiter = createRateLimiter({
+    redis: rateLimitRedis,
+    windowMs: 60_000,
+    maxAttempts: 20,
+    prefix: 'rooms_create',
+  });
+  const inviteRateLimiter = createRateLimiter({
+    redis: rateLimitRedis,
+    windowMs: 60_000,
+    maxAttempts: 30,
+    prefix: 'rooms_invite',
   });
 
   // 1. Create a new room
@@ -33,6 +47,22 @@ export const roomRoutes: FastPluginAsync = async (app) => {
       preHandler: [app.requireActivePlayer],
     },
     async (request, reply) => {
+      const creator = request.player!;
+      const userRate = await createRoomRateLimiter.consume(`user:${creator.id}`);
+      const ipRate = await createRoomRateLimiter.consume(`ip:${request.ip || 'unknown'}`);
+      if (!userRate.allowed || !ipRate.allowed) {
+        const retryAfter = Math.max(userRate.retryAfterSeconds, ipRate.retryAfterSeconds);
+        return reply
+          .header('Retry-After', String(retryAfter))
+          .status(429)
+          .send({
+            error: {
+              code: 'RATE_LIMITED',
+              message: 'Too many room creation attempts. Please wait a minute and try again.',
+            },
+          });
+      }
+
       const parsed = createRoomSchema.safeParse(request.body);
       if (!parsed.success) {
         return reply.status(400).send({
@@ -139,12 +169,16 @@ export const roomRoutes: FastPluginAsync = async (app) => {
       const userRate = await joinRateLimiter.consume(`user:${player.id}`);
       const ipRate = await joinRateLimiter.consume(`ip:${request.ip || 'unknown'}`);
       if (!userRate.allowed || !ipRate.allowed) {
-        return reply.status(429).send({
-          error: {
-            code: 'RATE_LIMITED',
-            message: 'Too many room join attempts. Please wait a minute and try again.',
-          },
-        });
+        const retryAfter = Math.max(userRate.retryAfterSeconds, ipRate.retryAfterSeconds);
+        return reply
+          .header('Retry-After', String(retryAfter))
+          .status(429)
+          .send({
+            error: {
+              code: 'RATE_LIMITED',
+              message: 'Too many room join attempts. Please wait a minute and try again.',
+            },
+          });
       }
 
       const parsed = joinRoomSchema.safeParse(request.body);
@@ -350,6 +384,22 @@ export const roomRoutes: FastPluginAsync = async (app) => {
       preHandler: [app.authenticate],
     },
     async (request, reply) => {
+      const requesterId = request.player?.id ?? 'anon';
+      const userRate = await inviteRateLimiter.consume(`user:${requesterId}`);
+      const ipRate = await inviteRateLimiter.consume(`ip:${request.ip || 'unknown'}`);
+      if (!userRate.allowed || !ipRate.allowed) {
+        const retryAfter = Math.max(userRate.retryAfterSeconds, ipRate.retryAfterSeconds);
+        return reply
+          .header('Retry-After', String(retryAfter))
+          .status(429)
+          .send({
+            error: {
+              code: 'RATE_LIMITED',
+              message: 'Too many invite lookups. Please wait a minute and try again.',
+            },
+          });
+      }
+
       const { token } = request.params as { token: string };
       const parsed = roomInviteQuerySchema.safeParse({ token });
       if (!parsed.success) {

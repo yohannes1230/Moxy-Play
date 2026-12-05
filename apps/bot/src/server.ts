@@ -37,6 +37,13 @@ export async function buildBotServer(
     },
   });
 
+  app.addHook('onSend', async (_request, reply, payload) => {
+    reply.header('X-Content-Type-Options', 'nosniff');
+    reply.header('Referrer-Policy', 'strict-origin-when-cross-origin');
+    reply.header('X-Frame-Options', 'DENY');
+    return payload;
+  });
+
   // Health probe for bot service
   app.get('/health', async (_req, reply) => {
     return reply.status(200).send({

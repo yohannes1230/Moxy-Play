@@ -33,7 +33,16 @@ export interface PlayerProfileResponse {
   };
 }
 
+export type GameAvailabilityStatus =
+  | 'AVAILABLE'
+  | 'TEMPORARILY_DISABLED'
+  | 'COMING_SOON'
+  | 'UNAVAILABLE_CONFIG'
+  | 'UNAVAILABLE_OPERATIONAL'
+  | 'PLANNED';
+
 export interface LobbyGameItem {
+  id?: string;
   slug: string;
   name: string;
   category: string;
@@ -41,8 +50,10 @@ export interface LobbyGameItem {
   players: string;
   icon: string;
   color: string;
-  status: 'PLANNED' | 'AVAILABLE';
+  status: GameAvailabilityStatus;
   isPlayable: boolean;
+  statusLabel?: string;
+  unavailableReason?: string;
 }
 
 export interface LobbyResponse {
@@ -116,6 +127,20 @@ export interface JoinRoomResponse {
   room?: RoomDto;
 }
 
+export class ApiRequestError extends Error {
+  public readonly status: number;
+  public readonly code: string;
+  public readonly isTransient: boolean;
+
+  constructor(message: string, status: number, code: string) {
+    super(message);
+    this.name = 'ApiRequestError';
+    this.status = status;
+    this.code = code;
+    this.isTransient = status === 408 || status === 429 || status >= 500;
+  }
+}
+
 const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:3000/api/v1';
 
 export async function loginWithTelegram(initData: string): Promise<AuthResponse> {
@@ -144,17 +169,28 @@ export async function loginWithDevMock(mockUserIndex = 1): Promise<AuthResponse>
 }
 
 export async function refreshSessionToken(refreshToken: string): Promise<AuthResponse> {
-  const res = await fetch(`${API_BASE}/auth/refresh`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ refreshToken }),
-  });
-  if (!res.ok) {
-    const errorJson = await res.json().catch(() => ({}));
-    const code = errorJson?.error?.code || 'AUTH_REFRESH_FAILED';
-    throw new Error(`${code}: ${errorJson?.error?.message || 'Session refresh failed'}`);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10_000);
+  try {
+    const res = await fetch(`${API_BASE}/auth/refresh`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken }),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      const errorJson = await res.json().catch(() => ({}));
+      const code = errorJson?.error?.code || 'AUTH_REFRESH_FAILED';
+      throw new ApiRequestError(
+        `${code}: ${errorJson?.error?.message || 'Session refresh failed'}`,
+        res.status,
+        code
+      );
+    }
+    return res.json();
+  } finally {
+    clearTimeout(timer);
   }
-  return res.json();
 }
 
 export async function getLobbyData(token: string): Promise<LobbyResponse> {

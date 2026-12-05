@@ -2,9 +2,12 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, pre-hosting-readiness]
   pull_request:
-    branches: [main]
+    branches: [main, pre-hosting-readiness]
+
+permissions:
+  contents: read
 
 jobs:
   build-and-test:

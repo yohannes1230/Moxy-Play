@@ -1,0 +1,43 @@
+FROM node:24-alpine AS builder
+WORKDIR /app
+RUN corepack enable && corepack prepare pnpm@10.12.1 --activate
+
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
+COPY packages/config/package.json packages/config/
+COPY packages/shared/package.json packages/shared/
+COPY packages/validation/package.json packages/validation/
+COPY packages/game-engine/package.json packages/game-engine/
+COPY apps/worker/package.json apps/worker/
+
+RUN pnpm install --frozen-lockfile --filter @moxy-play/worker...
+
+COPY packages/config packages/config
+COPY packages/shared packages/shared
+COPY packages/validation packages/validation
+COPY packages/game-engine packages/game-engine
+COPY apps/worker apps/worker
+
+RUN pnpm --filter @moxy-play/worker... run build
+
+FROM node:24-alpine AS runner
+WORKDIR /app
+ENV NODE_ENV=production
+RUN corepack enable && corepack prepare pnpm@10.12.1 --activate
+
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY packages/config/package.json packages/config/
+COPY packages/shared/package.json packages/shared/
+COPY packages/validation/package.json packages/validation/
+COPY packages/game-engine/package.json packages/game-engine/
+COPY apps/worker/package.json apps/worker/
+
+RUN pnpm install --frozen-lockfile --prod --filter @moxy-play/worker...
+
+COPY --from=builder /app/packages/config/dist packages/config/dist
+COPY --from=builder /app/packages/shared/dist packages/shared/dist
+COPY --from=builder /app/packages/validation/dist packages/validation/dist
+COPY --from=builder /app/packages/game-engine/dist packages/game-engine/dist
+COPY --from=builder /app/apps/worker/dist apps/worker/dist
+
+USER node
+CMD ["node", "apps/worker/dist/index.js"]

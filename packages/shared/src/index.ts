@@ -1,4 +1,5 @@
 export * from './types/index.js';
+export * from './games/availability.js';
 export * from './socket/events.js';
 export * from './payment/index.js';
 export * from './db/schema.js';

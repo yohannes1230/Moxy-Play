@@ -4,6 +4,7 @@ import {
   type IReferralTokenRepository,
   PostgresReferralTokenRepository,
   defaultReferralTokenRepository,
+  getAuthoritativeGameCatalogue,
 } from '@moxy-play/shared';
 
 export function createBot(
@@ -31,12 +32,19 @@ export function createBot(
       targetUrl = `${webAppUrl}?startapp=${encodeURIComponent(payload)}`;
     }
 
+    const activeNames = getAuthoritativeGameCatalogue({
+      nodeEnv: process.env.NODE_ENV ?? env.NODE_ENV,
+    })
+      .filter((g) => g.isPlayable)
+      .map((g) => g.name.replace(' (Tic-Tac-Toe)', ''))
+      .join(', ');
+
     const keyboard = new InlineKeyboard().webApp('🎮 Play Moxy Play', targetUrl);
 
     await ctx.reply(
       `👋 Welcome to *Moxy Play*!\n\n` +
         `Play. Challenge. Win.\n\n` +
-        `Jump into live free-to-play multiplayer matches on Telegram — XO, Ludo, Chess, Connect Four, Rock Paper Scissors, and Quick Trivia.\n\n` +
+        `Jump into live free-to-play multiplayer matches on Telegram — ${activeNames}.\n\n` +
         `Tap below to open the arena! 🎮`,
       {
         parse_mode: 'Markdown',
@@ -48,16 +56,19 @@ export function createBot(
   // Command: /games
   bot.command('games', async (ctx) => {
     const keyboard = new InlineKeyboard().webApp('🎲 Open Game Catalog', env.WEB_APP_URL);
+    const catalogue = getAuthoritativeGameCatalogue({
+      nodeEnv: process.env.NODE_ENV ?? env.NODE_ENV,
+    });
+    const playableCount = catalogue.filter((g) => g.isPlayable).length;
+    const lines = catalogue.map((g) => {
+      const statusSuffix = g.isPlayable ? '' : ` _(${g.statusLabel})_`;
+      return `• ${g.icon} *${g.name}* — ${g.description}${statusSuffix}`;
+    });
 
     await ctx.reply(
       `🎯 *Moxy Play Game Catalog*\n\n` +
-        `All 6 multiplayer games are live and free to play:\n\n` +
-        `• ⭕❌ *XO (Tic-Tac-Toe)* — Fast turn-based tactical duels\n` +
-        `• 🎲 *Ludo* — Classic multiplayer race-to-home board game\n` +
-        `• ♟️ *Chess* — Timed strategic 2-player matches\n` +
-        `• 🔴🟡 *Connect Four* — Vertical 4-in-a-row line strategy\n` +
-        `• ✂️ *Rock Paper Scissors* — Quick simultaneous rounds\n` +
-        `• 🧠 *Quick Trivia* — Fast-paced multiplayer quiz rounds\n\n` +
+        `${playableCount} multiplayer games are live and free to play:\n\n` +
+        `${lines.join('\n')}\n\n` +
         `Tap below to launch Moxy Play and start a match:`,
       {
         parse_mode: 'Markdown',

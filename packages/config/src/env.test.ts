@@ -140,5 +140,27 @@ describe('Environment Schema Validation', () => {
 
     const result = envSchema.safeParse(invalidUsernameEnv);
     expect(result.success).toBe(false);
+
+    const stagingUsernameEnv = {
+      ...baseValidDevEnv,
+      TELEGRAM_BOT_USERNAME: 'moxyplay2_bot',
+    };
+    expect(envSchema.safeParse(stagingUsernameEnv).success).toBe(true);
+
+    // Cross-env guards: staging cannot use @MOXYPLAYBot; production cannot use @moxyplay2_bot
+    expect(
+      envSchema.safeParse({
+        ...baseValidProdEnv,
+        APP_ENV: 'staging',
+        TELEGRAM_BOT_USERNAME: 'MOXYPLAYBot',
+      }).success
+    ).toBe(false);
+    expect(
+      envSchema.safeParse({
+        ...baseValidProdEnv,
+        APP_ENV: 'production',
+        TELEGRAM_BOT_USERNAME: 'moxyplay2_bot',
+      }).success
+    ).toBe(false);
   });
 });

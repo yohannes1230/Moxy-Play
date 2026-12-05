@@ -512,8 +512,12 @@ export const App: React.FC = () => {
                   Welcome to Moxy Play, {player.displayName}!
                 </h2>
                 <p className="text-xs text-slate-300 leading-relaxed max-w-md">
-                  Jump into instant matchmaking, create custom rooms, or challenge opponents in
-                  Ludo, Chess, Connect Four, XO, RPS, and Quick Trivia!
+                  Jump into instant matchmaking, create custom rooms, or challenge opponents in{' '}
+                  {catalogue
+                    .filter((g) => g.isPlayable)
+                    .map((g) => g.name.replace(' (Tic-Tac-Toe)', ''))
+                    .join(', ')}
+                  !
                 </p>
               </div>
               <div className="absolute right-3 -bottom-2 text-7xl opacity-15 select-none pointer-events-none">
@@ -601,7 +605,10 @@ export const App: React.FC = () => {
                       players: game.players,
                       icon: game.icon,
                       color: game.color,
-                      status: 'available',
+                      status: game.status,
+                      isPlayable: game.isPlayable,
+                      statusLabel: game.statusLabel,
+                      unavailableReason: game.unavailableReason,
                     }}
                     onSelect={(g) => setSelectedGame(g)}
                   />
@@ -669,6 +676,7 @@ export const App: React.FC = () => {
           <CreateRoomModal
             token={sessionToken}
             gameSlug={selectedGame?.slug ?? 'xo'}
+            availableGames={catalogue}
             onClose={() => setShowCreateRoomModal(false)}
             onRoomCreated={handleRoomCreated}
           />

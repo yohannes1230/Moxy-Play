@@ -368,6 +368,55 @@ describe('Telegram Bot Fastify Webhook Integration (Unmocked Dispatch & Hardenin
     expect(msgText).not.toContain('Real-time Elo ranked matches');
   });
 
+  it('COMMAND /games in production: marks Quick Trivia as Temporarily Disabled', async () => {
+    const prevNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      const bot = createBot(dummyToken);
+      const outboundCalls: Array<{ method: string; payload: Record<string, unknown> }> = [];
+      bot.api.config.use(async (_prev, method, payload) => {
+        outboundCalls.push({ method, payload: payload as Record<string, unknown> });
+        if (method === 'getMe') {
+          return {
+            ok: true,
+            result: {
+              id: 123456789,
+              is_bot: true,
+              first_name: 'Moxy Play',
+              username: 'MOXYPLAYBot',
+            },
+          } as never;
+        }
+        return { ok: true, result: {} } as never;
+      });
+      await bot.init();
+      const app = await buildBotServer(bot, { secretToken, logLevel: 'silent' });
+      const response = await app.inject({
+        method: 'POST',
+        url: '/webhook',
+        headers: { 'x-telegram-bot-api-secret-token': secretToken },
+        payload: {
+          update_id: 88899,
+          message: {
+            message_id: 99,
+            date: Math.floor(Date.now() / 1000),
+            chat: { id: 112233, type: 'private' as const, first_name: 'Player' },
+            from: { id: 112233, is_bot: false, first_name: 'Player' },
+            text: '/games',
+            entities: [{ offset: 0, length: 6, type: 'bot_command' as const }],
+          },
+        },
+      });
+      expect(response.statusCode).toBe(200);
+      const msgText = String(outboundCalls.find((c) => c.method === 'sendMessage')?.payload.text);
+      expect(msgText).toContain('5 multiplayer games are live');
+      expect(msgText).toContain('Quick Trivia');
+      expect(msgText).toContain('Temporarily Disabled');
+    } finally {
+      process.env.NODE_ENV = prevNodeEnv;
+    }
+  });
+
   it('COMMAND /language: provides accurate language support status', async () => {
     const bot = createBot(dummyToken);
     const outboundCalls: Array<{ method: string; payload: Record<string, unknown> }> = [];

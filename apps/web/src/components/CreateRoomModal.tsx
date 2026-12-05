@@ -5,16 +5,29 @@ import { createRoom } from '../api/client.js';
 interface CreateRoomModalProps {
   token: string;
   gameSlug?: string;
+  availableGames?: Array<{ slug: string; name: string; isPlayable?: boolean }>;
   onClose: () => void;
   onRoomCreated: (room: RoomDto, roomCode: string, inviteToken: string) => void;
 }
 
+const DEFAULT_GAME_OPTIONS: Array<{ slug: string; name: string; isPlayable?: boolean }> = [
+  { slug: 'xo', name: 'XO (Tic-Tac-Toe)' },
+  { slug: 'ludo', name: 'Ludo (2-4 Players)' },
+  { slug: 'chess', name: 'Chess (Speed Duel)' },
+  { slug: 'connect-four', name: 'Connect Four' },
+  { slug: 'rps', name: 'Rock Paper Scissors' },
+];
+
 export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
   token,
   gameSlug: defaultGameSlug = 'xo',
+  availableGames,
   onClose,
   onRoomCreated,
 }) => {
+  const selectableGames = (availableGames ?? DEFAULT_GAME_OPTIONS).filter(
+    (g) => g.isPlayable !== false
+  );
   const [selectedGame, setSelectedGame] = useState(defaultGameSlug);
   const [visibility, setVisibility] = useState<'PUBLIC' | 'PRIVATE'>('PUBLIC');
   const [maxPlayers, setMaxPlayers] = useState(2);
@@ -127,12 +140,11 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
                 fontSize: '0.95rem',
               }}
             >
-              <option value="xo">XO (Tic-Tac-Toe)</option>
-              <option value="ludo">Ludo (2-4 Players)</option>
-              <option value="chess">Chess (Speed Duel)</option>
-              <option value="connect-four">Connect Four</option>
-              <option value="rps">Rock Paper Scissors</option>
-              <option value="trivia">Trivia Duel</option>
+              {selectableGames.map((g) => (
+                <option key={g.slug} value={g.slug === 'connect4' ? 'connect-four' : g.slug}>
+                  {g.name}
+                </option>
+              ))}
             </select>
           </div>
 

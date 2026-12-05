@@ -20,6 +20,10 @@ const ALLOWED_TEST_PLACEHOLDERS = new Set([
   'test_webhook_secret_at_least_16_chars',
   'moxy_redis_dev_secret',
   'strong_secret',
+  '<STAGING_PG_PASSWORD>',
+  '<STAGING_REDIS_PASSWORD>',
+  'moxy_staging_local_only_pw',
+  'moxy_staging_redis_local_only_pw',
 ]);
 
 const SECRET_PATTERNS = [

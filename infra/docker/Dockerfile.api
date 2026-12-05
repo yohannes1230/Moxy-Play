@@ -1,0 +1,48 @@
+FROM node:24-alpine AS builder
+WORKDIR /app
+RUN corepack enable && corepack prepare pnpm@10.12.1 --activate
+
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
+COPY packages/config/package.json packages/config/
+COPY packages/shared/package.json packages/shared/
+COPY packages/validation/package.json packages/validation/
+COPY packages/game-engine/package.json packages/game-engine/
+COPY packages/game-ui/package.json packages/game-ui/
+COPY apps/api/package.json apps/api/
+
+RUN pnpm install --frozen-lockfile --filter @moxy-play/api...
+
+COPY packages/config packages/config
+COPY packages/shared packages/shared
+COPY packages/validation packages/validation
+COPY packages/game-engine packages/game-engine
+COPY apps/api apps/api
+
+RUN pnpm --filter @moxy-play/api... run build
+
+FROM node:24-alpine AS runner
+WORKDIR /app
+ENV NODE_ENV=production
+RUN corepack enable && corepack prepare pnpm@10.12.1 --activate
+
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY packages/config/package.json packages/config/
+COPY packages/shared/package.json packages/shared/
+COPY packages/validation/package.json packages/validation/
+COPY packages/game-engine/package.json packages/game-engine/
+COPY apps/api/package.json apps/api/
+
+RUN pnpm install --frozen-lockfile --prod --filter @moxy-play/api...
+
+COPY --from=builder /app/packages/config/dist packages/config/dist
+COPY --from=builder /app/packages/shared/dist packages/shared/dist
+COPY --from=builder /app/packages/shared/drizzle packages/shared/drizzle
+COPY --from=builder /app/packages/validation/dist packages/validation/dist
+COPY --from=builder /app/packages/game-engine/dist packages/game-engine/dist
+COPY --from=builder /app/apps/api/dist apps/api/dist
+
+USER node
+EXPOSE 3000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:' + (process.env.PORT || 3000) + '/api/v1/health/live').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+CMD ["node", "apps/api/dist/index.js"]

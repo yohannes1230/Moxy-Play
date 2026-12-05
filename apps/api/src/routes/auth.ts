@@ -177,6 +177,19 @@ export const authRoutes: FastifyPluginAsync<{
 
   // POST /api/v1/auth/telegram
   fastify.post<{ Body: { initData?: string } }>('/telegram', async (request, reply) => {
+    const rate = await authRateLimiter.consume(`telegram:${request.ip || 'unknown'}`);
+    if (!rate.allowed) {
+      return reply
+        .header('Retry-After', String(rate.retryAfterSeconds))
+        .status(429)
+        .send({
+          error: {
+            code: 'RATE_LIMITED',
+            message: 'Too many authentication attempts. Please try again shortly.',
+          },
+        });
+    }
+
     let initData = request.body?.initData;
 
     // Also accept Bearer token in Authorization header
@@ -224,12 +237,15 @@ export const authRoutes: FastifyPluginAsync<{
   fastify.post('/refresh', async (request, reply) => {
     const rate = await authRateLimiter.consume(`refresh:${request.ip || 'unknown'}`);
     if (!rate.allowed) {
-      return reply.status(429).send({
-        error: {
-          code: 'RATE_LIMITED',
-          message: 'Too many refresh attempts. Please try again shortly.',
-        },
-      });
+      return reply
+        .header('Retry-After', String(rate.retryAfterSeconds))
+        .status(429)
+        .send({
+          error: {
+            code: 'RATE_LIMITED',
+            message: 'Too many refresh attempts. Please try again shortly.',
+          },
+        });
     }
 
     const parsed = refreshBodySchema.safeParse(request.body);
@@ -287,12 +303,15 @@ export const authRoutes: FastifyPluginAsync<{
   fastify.post('/logout', async (request, reply) => {
     const rate = await authRateLimiter.consume(`logout:${request.ip || 'unknown'}`);
     if (!rate.allowed) {
-      return reply.status(429).send({
-        error: {
-          code: 'RATE_LIMITED',
-          message: 'Too many logout attempts. Please try again shortly.',
-        },
-      });
+      return reply
+        .header('Retry-After', String(rate.retryAfterSeconds))
+        .status(429)
+        .send({
+          error: {
+            code: 'RATE_LIMITED',
+            message: 'Too many logout attempts. Please try again shortly.',
+          },
+        });
     }
 
     const parsed = logoutBodySchema.safeParse(request.body ?? {});
