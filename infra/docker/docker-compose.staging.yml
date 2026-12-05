@@ -1,0 +1,51 @@
+services:
+  postgres-staging:
+    image: postgres:16-alpine
+    container_name: moxy_play_postgres_staging
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: moxy_staging
+      POSTGRES_PASSWORD: ${STAGING_PG_PASSWORD:-moxy_staging_local_only_pw}
+      POSTGRES_DB: moxy_play_staging
+    ports:
+      - '127.0.0.1:5434:5432'
+    volumes:
+      - postgres_staging_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U moxy_staging -d moxy_play_staging']
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis-staging:
+    image: redis:7-alpine
+    container_name: moxy_play_redis_staging
+    restart: unless-stopped
+    command:
+      [
+        'redis-server',
+        '--appendonly',
+        'yes',
+        '--requirepass',
+        '${STAGING_REDIS_PASSWORD:-moxy_staging_redis_local_only_pw}',
+      ]
+    ports:
+      - '127.0.0.1:6380:6379'
+    volumes:
+      - redis_staging_data:/data
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'redis-cli',
+          '-a',
+          '${STAGING_REDIS_PASSWORD:-moxy_staging_redis_local_only_pw}',
+          'ping',
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  postgres_staging_data:
+  redis_staging_data:

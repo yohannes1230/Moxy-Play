@@ -83,9 +83,10 @@ export class PostgresAuthSessionRepository implements IAuthSessionRepository {
         }
       }
 
+      const expiresAtIso = expiresAt.toISOString();
       const [row] = await tx`
         INSERT INTO auth_sessions (user_id, token_family, refresh_token_hash, expires_at)
-        VALUES (${params.userId}, ${tokenFamily}, ${refreshTokenHash}, ${expiresAt})
+        VALUES (${params.userId}, ${tokenFamily}, ${refreshTokenHash}, ${expiresAtIso})
         RETURNING *;
       `;
 
@@ -137,7 +138,7 @@ export class PostgresAuthSessionRepository implements IAuthSessionRepository {
         if (rotatedAgeMs <= REFRESH_GRACE_WINDOW_MS && successorUnused && succ) {
           const newRefreshToken = generateRefreshToken();
           const newHash = hashRefreshToken(newRefreshToken);
-          const newExpiresAt = new Date(Date.now() + ttlSeconds * 1000);
+          const newExpiresAt = new Date(Date.now() + ttlSeconds * 1000).toISOString();
 
           const [inserted] = await tx`
             INSERT INTO auth_sessions (user_id, token_family, refresh_token_hash, expires_at)
@@ -197,7 +198,7 @@ export class PostgresAuthSessionRepository implements IAuthSessionRepository {
 
       const newRefreshToken = generateRefreshToken();
       const newHash = hashRefreshToken(newRefreshToken);
-      const newExpiresAt = new Date(Date.now() + ttlSeconds * 1000);
+      const newExpiresAt = new Date(Date.now() + ttlSeconds * 1000).toISOString();
 
       const [inserted] = await tx`
         INSERT INTO auth_sessions (user_id, token_family, refresh_token_hash, expires_at)
@@ -248,11 +249,11 @@ export class PostgresAuthSessionRepository implements IAuthSessionRepository {
   }
 
   public async purgeExpiredAndRevokedSessions(olderThanDays = 7): Promise<number> {
-    const cutoff = new Date(Date.now() - olderThanDays * 24 * 60 * 60 * 1000);
+    const cutoffIso = new Date(Date.now() - olderThanDays * 24 * 60 * 60 * 1000).toISOString();
     const deleted = await this.client`
       DELETE FROM auth_sessions
-      WHERE expires_at < ${cutoff}
-         OR (revoked_at IS NOT NULL AND revoked_at < ${cutoff})
+      WHERE expires_at < ${cutoffIso}
+         OR (revoked_at IS NOT NULL AND revoked_at < ${cutoffIso})
       RETURNING id;
     `;
     return deleted.length;

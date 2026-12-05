@@ -104,9 +104,17 @@ export const roomRoutes: FastPluginAsync = async (app) => {
       const gameSlug = query?.gameSlug;
 
       try {
+        const triviaDisabled =
+          process.env.NODE_ENV === 'production' && !isTriviaEnabledInEnvironment('production');
+        if (triviaDisabled && (gameSlug === 'trivia' || gameSlug === 'quick-trivia')) {
+          return reply.status(200).send({ rooms: [] });
+        }
         const publicRooms = await app.roomRepo.listPublicRooms(gameSlug);
+        const visibleRooms = triviaDisabled
+          ? publicRooms.filter((r) => r.gameId !== KNOWN_GAMES.trivia!.id)
+          : publicRooms;
         return reply.status(200).send({
-          rooms: publicRooms.map(toSafeRoomDto),
+          rooms: visibleRooms.map(toSafeRoomDto),
         });
       } catch (err) {
         request.log.error(err, 'Failed to list public rooms');
@@ -151,6 +159,21 @@ export const roomRoutes: FastPluginAsync = async (app) => {
       }
 
       const { roomId: reqRoomId, roomCode, inviteToken, password } = parsed.data;
+      const triviaDisabled =
+        process.env.NODE_ENV === 'production' && !isTriviaEnabledInEnvironment('production');
+
+      if (triviaDisabled && reqRoomId) {
+        const targetRoom = await app.roomRepo.getRoomById(reqRoomId);
+        if (targetRoom?.gameId === KNOWN_GAMES.trivia!.id) {
+          return reply.status(503).send({
+            error: {
+              code: 'GAME_TEMPORARILY_DISABLED',
+              message:
+                'Quick Trivia is temporarily disabled in production pending editorial review.',
+            },
+          });
+        }
+      }
 
       const joinResult = await app.roomRepo.joinRoom({
         userId: player.id,
@@ -159,6 +182,22 @@ export const roomRoutes: FastPluginAsync = async (app) => {
         inviteToken,
         password,
       });
+
+      if (
+        triviaDisabled &&
+        joinResult.success &&
+        joinResult.room?.gameId === KNOWN_GAMES.trivia!.id
+      ) {
+        await app.roomRepo
+          .leaveRoom({ roomId: joinResult.room.id, userId: player.id })
+          .catch(() => {});
+        return reply.status(503).send({
+          error: {
+            code: 'GAME_TEMPORARILY_DISABLED',
+            message: 'Quick Trivia is temporarily disabled in production pending editorial review.',
+          },
+        });
+      }
 
       if (!joinResult.success) {
         const userHash = crypto.createHash('sha256').update(player.id).digest('hex').slice(0, 12);

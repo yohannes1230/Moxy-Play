@@ -482,10 +482,22 @@ export function setupSocketIO(
           return;
         }
 
+        const triviaDisabled =
+          process.env.NODE_ENV === 'production' && !isTriviaEnabledInEnvironment('production');
         const room = await roomRepo.getRoomById(roomId);
         if (!room) {
           const activeMatch = multiGameCoordinator.getMatch(roomId);
           if (activeMatch) {
+            if (triviaDisabled && activeMatch.gameSlug === 'trivia') {
+              socket.emit('game:action_rejected', {
+                matchId: roomId,
+                actionId: '',
+                code: 'GAME_TEMPORARILY_DISABLED',
+                message:
+                  'Quick Trivia is temporarily disabled in production pending editorial review.',
+              });
+              return;
+            }
             if (!activeMatch.players.some((p) => p.id === user.userId)) {
               socket.emit('game:action_rejected', {
                 matchId: roomId,
@@ -503,6 +515,16 @@ export function setupSocketIO(
             actionId: '',
             code: 'ROOM_NOT_FOUND',
             message: 'Room not found',
+          });
+          return;
+        }
+
+        if (triviaDisabled && room.gameId === '10000000-0000-0000-0000-000000000006') {
+          socket.emit('game:action_rejected', {
+            matchId: '',
+            actionId: '',
+            code: 'GAME_TEMPORARILY_DISABLED',
+            message: 'Quick Trivia is temporarily disabled in production pending editorial review.',
           });
           return;
         }
