@@ -76,6 +76,7 @@ web_modules/
 .env
 .env.*
 !.env.example
+!.env.staging.example
 
 # Private certificates and keys
 *.pem
