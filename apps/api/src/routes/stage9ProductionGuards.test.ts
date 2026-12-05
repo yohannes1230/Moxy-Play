@@ -334,7 +334,33 @@ describe('Stage 9 Production Guards & Recovery Error Visibility', () => {
       });
       expect(sockRejected.code).toBe('GAME_TEMPORARILY_DISABLED');
 
-      // 4. XO room remains joinable
+      // 4. GET /api/v1/rooms/:id and GET /api/v1/rooms/invite/:token block Trivia (503) while keeping XO open
+      const getTriviaRoom = await app.inject({
+        method: 'GET',
+        url: `/api/v1/rooms/${triviaRoom.room.id}`,
+        headers: { authorization: `Bearer ${joinerToken}` },
+      });
+      expect(getTriviaRoom.statusCode).toBe(503);
+      expect(getTriviaRoom.json()).toMatchObject({ error: { code: 'GAME_TEMPORARILY_DISABLED' } });
+
+      const getTriviaInvite = await app.inject({
+        method: 'GET',
+        url: `/api/v1/rooms/invite/${triviaRoom.inviteToken}`,
+        headers: { authorization: `Bearer ${joinerToken}` },
+      });
+      expect(getTriviaInvite.statusCode).toBe(503);
+      expect(getTriviaInvite.json()).toMatchObject({
+        error: { code: 'GAME_TEMPORARILY_DISABLED' },
+      });
+
+      const getXoInvite = await app.inject({
+        method: 'GET',
+        url: `/api/v1/rooms/invite/${xoRoom.inviteToken}`,
+        headers: { authorization: `Bearer ${joinerToken}` },
+      });
+      expect(getXoInvite.statusCode).toBe(200);
+
+      // 5. XO room remains joinable
       const joinXo = await app.inject({
         method: 'POST',
         url: '/api/v1/rooms/join',

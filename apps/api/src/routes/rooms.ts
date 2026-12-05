@@ -249,6 +249,19 @@ export const roomRoutes: FastPluginAsync = async (app) => {
         });
       }
 
+      if (
+        process.env.NODE_ENV === 'production' &&
+        !isTriviaEnabledInEnvironment('production') &&
+        room.gameId === KNOWN_GAMES.trivia!.id
+      ) {
+        return reply.status(503).send({
+          error: {
+            code: 'GAME_TEMPORARILY_DISABLED',
+            message: 'Quick Trivia is temporarily disabled in production pending editorial review.',
+          },
+        });
+      }
+
       if (room.visibility === 'PRIVATE') {
         const requesterId = request.player?.id;
         const isMember =
@@ -354,6 +367,19 @@ export const roomRoutes: FastPluginAsync = async (app) => {
           error: {
             code: 'ROOM_NOT_FOUND',
             message: 'Invite token is invalid or room has expired',
+          },
+        });
+      }
+
+      if (
+        process.env.NODE_ENV === 'production' &&
+        !isTriviaEnabledInEnvironment('production') &&
+        room.gameId === KNOWN_GAMES.trivia!.id
+      ) {
+        return reply.status(503).send({
+          error: {
+            code: 'GAME_TEMPORARILY_DISABLED',
+            message: 'Quick Trivia is temporarily disabled in production pending editorial review.',
           },
         });
       }

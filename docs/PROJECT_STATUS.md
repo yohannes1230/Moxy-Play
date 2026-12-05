@@ -2,8 +2,8 @@
 
 **Document Reference:** `docs/PROJECT_STATUS.md`  
 **Current Date:** 3 December 2026  
-**Active Phase:** CONTROLLED STAGING DEPLOYMENT & E2E VALIDATION (Stage 9 Complete)  
-**Phase Status:** Staging E2E & Operational Validation Complete — Ready for Owner Staging Domain/Bot Activation & `TD-006` Sign-Off  
+**Active Phase:** OWNER-CONNECTED STAGING ACTIVATION & PRODUCT ACCEPTANCE  
+**Phase Status:** Full-Game Multiplayer E2E & Backup/Restore Validated — Hosted Staging & Live Telegram Client Testing Awaiting Owner Domain/Bot Token (`docs/STAGING_OWNER_ACTIONS.md`)  
 **Current Branch:** `feature/stage-7-game-ui-frontend`  
 **Controlling Specification:** `MOXY_PLAY_ANTIGRAVITY_SPEC.md` (v1.4)
 
@@ -12,8 +12,8 @@
 ## 1. Project Health & Stage Summary
 
 ```
-[STAGE 0..7] ───> [STAGE 8: SECURITY & STRESS] ───> [STAGE 9: PROD PREP] ───> [STAGING DEPLOYMENT & E2E]
-   ✅ CLOSED        ✅ COMPLETE (LOCAL)          ✅ COMPLETE            ✅ VALIDATED (AWAITING OWNER DOMAIN/BOT)
+[STAGE 0..9] ───> [STAGING DEPLOYMENT & E2E] ───> [PRODUCT ACCEPTANCE]
+   ✅ COMPLETE         ✅ VALIDATED                  ✅ LOCAL FULL-GAME E2E PASS (AWAITING OWNER HOSTING/BOT)
     (Baseline Established)              (Audit & Spec Certified)        (10 Workspaces, 0 Secrets)          (124/124 Tests, Dual Consent,       (Room Lifecycle, Matchmaking,            (Deterministic Reducer,                  (XO, Ludo, Chess, Connect 4,          (All 6 Interactive UIs,
                                                                                                             ADR-012 Decoupling)                 Presence & Redis 7 / PG16)               100/100 Replay Verification,              RPS, Trivia Engines; 750/750          ActiveMatchView Arena,
                                                                                                                                                                                          Real-Time Socket Coordination)            Replays Passed, 0 Drift)              MultiGameCoordinator, Quality Gates)
